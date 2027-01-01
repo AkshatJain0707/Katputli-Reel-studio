@@ -90,7 +90,7 @@ export function VoicesPanel({
             >
               {options.map((opt) => (
                 <option key={opt.id} value={opt.id} className="bg-[#19171C]">
-                  {opt.label} — {opt.vibe}
+                  {opt.label}: {opt.vibe}
                 </option>
               ))}
             </select>

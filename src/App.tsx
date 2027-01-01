@@ -29,6 +29,9 @@ import {
   DEFAULT_BABLI_VOICE,
   DEFAULT_BANTU_VOICE,
   DEFAULT_PROJECT,
+  EMI_REEL_PROJECT,
+  NEW_YEAR_2026_REEL_PROJECT,
+  RAP_BATTLE_REEL_PROJECT,
 } from './data/presets.ts';
 import { StudioAudioEngine } from './engine/audioEngine.ts';
 import { cleanSpokenText } from './engine/dialogueExpression.ts';
@@ -96,13 +99,15 @@ function getSceneVoiceSignature(sc: ReelScene, proj: ReelProject): string {
 }
 
 function loadSavedProjects(): ReelProject[] {
+  const defaults = [RAP_BATTLE_REEL_PROJECT, NEW_YEAR_2026_REEL_PROJECT, EMI_REEL_PROJECT];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    const list: ReelProject[] = Array.isArray(parsed) ? parsed : [];
+    const missing = defaults.filter((d) => !list.some((p) => p?.id === d.id));
+    return missing.length > 0 ? [...list, ...missing] : list;
   } catch {
-    return [];
+    return defaults;
   }
 }
 
@@ -140,8 +145,8 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const [exportQuality, setExportQuality] = useState<'standard' | 'hd' | 'ultra'>('hd');
-  const [exportFps, setExportFps] = useState<ExportFps>(60);
+  const [exportQuality, setExportQuality] = useState<'standard' | 'hd' | 'ultra'>('standard');
+  const [exportFps, setExportFps] = useState<ExportFps>(30);
   const exportAbortRef = useRef<AbortController | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -711,7 +716,7 @@ export default function App() {
             ? Number((err as { status?: unknown }).status)
             : 0;
         const msg = isAbort
-          ? 'Voice request timed out — please retry.'
+          ? 'Voice request timed out. Please retry.'
           : err instanceof Error
             ? err.message
             : 'Could not generate voice.';
@@ -721,7 +726,7 @@ export default function App() {
             const rate = sc.speaker === 'babli' ? proj.babliVoice.pitchHint : proj.bantuVoice.pitchHint;
             audioEngineRef.current?.speakFallback(sc.dialogue, sc.speaker, rate);
           }
-          setVoiceError('Cloud TTS quota reached — Infinite Live Indian Voice is active for playback.');
+          setVoiceError('Cloud TTS quota reached. Infinite Live Indian Voice is active for playback.');
         } else {
           setVoiceError(msg);
         }
@@ -817,7 +822,7 @@ export default function App() {
       audioEngineRef.current?.speakFallback(sampleText, speaker, profile.pitchHint);
       setVoiceError(
         /rate limit|429|quota/i.test(msg)
-          ? 'Cloud TTS quota reached — playing Infinite Live Indian Voice audition!'
+          ? 'Cloud TTS quota reached. Playing Infinite Live Indian Voice audition!'
           : msg,
       );
     } finally {
@@ -1199,7 +1204,7 @@ export default function App() {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextList));
       setExportStatus('Draft saved in browser.');
     } catch {
-      setExportStatus('Could not save draft — browser storage is full.');
+      setExportStatus('Could not save draft: browser storage is full.');
     }
   };
 

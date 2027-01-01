@@ -126,7 +126,7 @@ function buildLineEmotionalArc(text: string): string {
   }
   return arcs.length > 0
     ? ` DESI EMOTIONAL ROLLERCOASTER: ${arcs.join('; ')}.`
-    : ' DESI EMOTIONAL ROLLERCOASTER: swing pitch, speed, warmth, and playful sighs like a live Rajasthani puppet-master — NEVER monotone.';
+    : ' DESI EMOTIONAL ROLLERCOASTER: swing pitch, speed, warmth, and playful sighs like a live Rajasthani puppet-master, NEVER monotone.';
 }
 
 /** Gently normalizes 16-bit mono PCM volume so alternating Bantu & Babli clips sit evenly in the same courtyard! */
@@ -294,7 +294,7 @@ const HINGLISH_PHONETIC_FALLBACK: Array<[RegExp, string]> = [
   [/\bfollow\b/gi, 'फॉलो'],
   [/\binformation\b/gi, 'इंफॉर्मेशन'],
   [/\bfor\s+more\s+such\b/gi, 'फॉर मोर सच'],
-  [/\bBunty\s+Babli\s+ki\s+Kaksha\b/gi, 'बंटी बबली की कक्षा'],
+  [/\b(?:Bantu|Bunty)\s+Babli\s+ki\s+Kaksha\b/gi, 'बंटू बबली की कक्षा'],
   [/\bBantu\s+Bhaiyaa\b/gi, 'बंटू भैया'],
   [/\bBabli\s+Bhabi\b/gi, 'बबली भाभी'],
   [/\bAmbani\b/gi, 'अंबानी'],
@@ -399,11 +399,11 @@ async function prepareSpokenIndianText(rawText: string, speakerLabel: string, ke
         'You are an expert Rajasthani / North-Indian village comedy dialogue phoneticizer for native Indian TTS.',
         'Convert the given Roman Hinglish/Marwadi line into vivid, super-natural Devanagari script so a TTS voice actor speaks it with unmistakable typical Indian village fluency and zero robotic English flatness.',
         'RULES:',
-        '- Preserve EVERY single word, joke, number, and meaning exactly — do NOT translate, summarize, shorten, or add extra words.',
+        '- Preserve EVERY single word, joke, number, and meaning exactly. Do NOT translate, summarize, shorten, or add extra words.',
         '- Render Hindi/Marwadi words with authentic rustic North-Indian / Rajasthani spelling & cadence (e.g., bhaisaab -> भईसाब, mharo -> म्हारो, bhabi -> भाभी, ryau -> रह्यो, bis -> बीस, chuna -> चूना, beizzati -> बेइज़्ज़ती, phokat -> फोकट, bhandara -> भंडारा, jhol -> झोल, padhaaro sa -> पधारो सा, hatt re -> हट रे).',
         '- Transliterate ALL English loanwords, acronyms, Instagram slang, and creator names into exact Devanagari so the actor pronounces them in genuine small-town Indian style (e.g., Zero -> ज़ीरो, Interest -> इंटरेस्ट, Phone -> फोन, EMI -> ई-एम-आई, GST -> जी-एस-टी, CA -> सी-ए, WhatsApp -> व्हाट्सऐप, Insta -> इंस्टा, Scout OP -> स्काउट ओपी, LoveGill -> लवगिल, delulu -> डेलूलू, situationship -> सिचुएशनशिप, red flag -> रेड फ्लैग, green flag -> ग्रीन फ्लैग, aura -> ऑरा, pookie -> पूकी, ghost -> घोस्ट, cooked -> कुक्ड, no cap -> नो कैप, kalesh -> कलेश, tea spill -> टी स्पिल, Discount -> डिस्काउंट, Processing fee -> प्रोसेसिंग फी, Cash -> कैश).',
         '- Write numerals out in natural spoken Hindi words (e.g., 63,500 -> तिरेसठ हज़ार पाँच सौ, 18% -> अठारह परसेंट, 60,000 -> साठ हज़ार).',
-        '- Insert natural, fluent Indian acting punctuation (commas only for real breathing pauses, `...` for comedic suspense holds, `?!` for shocked disbelief) — keep phrases connected and conversational, NEVER choppy word-by-word breaks.',
+        '- Insert natural, fluent Indian acting punctuation (commas only for real breathing pauses, `...` for comedic suspense holds, `?!` for shocked disbelief). Keep phrases connected and conversational, NEVER choppy word-by-word breaks.',
         `- ${tagInstruction}`,
         '- Output ONLY the converted Devanagari line. No quotes, no explanations.',
       ].join('\n'),
@@ -446,7 +446,7 @@ async function prepareSpokenIndianText(rawText: string, speakerLabel: string, ke
 }
 
 const VILLAGE_ANTI_AI_RULES =
-  'ULTRA-INDIAN ACTING MANDATE: Perform like a legendary Rajasthani Katputli Bhat puppeteer & village nukkad-natak comedian recording LIVE in a bustling Jaipur mohalla — ZERO AI flatness, ZERO Western accent, ZERO newsreader tone! Deliver phrases just a little BRISK, lively, and super FLUENT with crisp comedic timing: tight snappy pauses on "..." and "!" beats so jokes land punchily without dragging, breathe naturally between sentences, nail crisp retroflex ट/ड/ण/ड़/ढ़ consonants, playful rising Hindi question melodies, sudden whispered gossip drops exploding into booming punchlines, genuine throat-chuckles, and lovable rustic warmth even on English loanwords.';
+  'ULTRA-INDIAN ACTING MANDATE: Perform like a legendary Rajasthani Katputli Bhat puppeteer & village nukkad-natak comedian recording LIVE in a bustling Jaipur mohalla: ZERO AI flatness, ZERO Western accent, ZERO newsreader tone! Deliver phrases just a little BRISK, lively, and super FLUENT with crisp comedic timing: tight snappy pauses on "..." and "!" beats so jokes land punchily without dragging, breathe naturally between sentences, nail crisp retroflex ट/ड/ण/ड़/ढ़ consonants, playful rising Hindi question melodies, sudden whispered gossip drops exploding into booming punchlines, genuine throat-chuckles, and lovable rustic warmth even on English loanwords.';
 
 async function generateSingleLiteVoice(
   text: string,
@@ -776,25 +776,25 @@ app.post('/api/generate-reel', async (req, res) => {
       'Your two permanent hero characters are Rajasthani wooden Katputli puppets:',
       '1. Bantu Bhaiyaa (male): Overconfident, shamelessly dramatic, hilarious Jaipur Marwadi uncle in a red-gold bandhani turban, glasses, peacock waistcoat, moustache, goofy gap teeth. He ALWAYS brags like he outsmarted Ambani or Einstein, pulls out wild desi jugaad logic, gets brutally exposed, and panics comically.',
       '2. Babli Bhabi (female): Razor-sharp, fearless, savage-roasting typical Indian bhabi in a hot-pink mirror-work lehenga with sunglasses on her head, jhumkas, and swirl cheeks. She destroys Bantu with lightning-fast desi comebacks, hilarious metaphors (shaadi buffet, maama ji ka sasural, mohalla WhatsApp group, chai-tapri calculator, padosan aunty, WhatsApp university), and drops the real mind-blowing educational truth!',
-      'COMEDY & ROASTING MANDATE (CRITICAL — AIM FOR 2-3 MILLION VIEWS VIRALITY):',
+      'COMEDY & ROASTING MANDATE (CRITICAL, AIM FOR 2-3 MILLION VIEWS VIRALITY):',
       '- FIRST 2 SECONDS SCROLL-STOPPER HOOK: Scene 1 MUST open with an outrageous, hilarious, curiosity-sparking boast or myth + immediate visual contrast so viewers stop scrolling instantly!',
       '- COMEDY ESCALATION ARC: Build an irresistible 5-beat rhythm across the reel: (1) absurd overconfident Bantu flex -> (2) savage Babli comparison roast using desi household analogies -> (3) Bantu crooked-specs sweat panic beat -> (4) big jaw-dropping visual diagram truth bomb -> (5) callback punchline finale where Bantu tries one more shameless jugaad and gets roasted together!',
-      '- Make EVERY single line genuinely laugh-out-loud funny — zero boring textbook narration! Mix classic Indian household humor (shaadi buffet, maama ji ka sasural, mohalla WhatsApp group, chai-tapri calculator, padosan aunty, WhatsApp university) WITH viral modern Indian Instagram slang and playful pop-culture hooks.',
+      '- Make EVERY single line genuinely laugh-out-loud funny, zero boring textbook narration! Mix classic Indian household humor (shaadi buffet, maama ji ka sasural, mohalla WhatsApp group, chai-tapri calculator, padosan aunty, WhatsApp university) WITH viral modern Indian Instagram slang and playful pop-culture hooks.',
       '- TRENDING SLANG & INSTA POP-CULTURE HOOKS (CRITICAL FOR RETENTION): Naturally sprinkle 1-2 crisp Indian Reel slang words per scene (`delulu`, `red flag`, `green flag`, `situationship`, `ghost kar diya`, `aura minus`, `cooked`, `pookie`, `no cap`, `main-character energy`, `tea spill`, `kalesh`, `real talk`, `bro`, `POV`) AND include at least one lighthearted, playful, family-safe analogy referencing trending Indian Instagram relationship/creator buzz (for example: comparing a sneaky myth or blind trust to fans waiting on *Scout OP aur LoveGill* patch-up/relationship reels, trending Insta couple *kalesh*, aesthetic-vs-reality relationship reels, or classic breakup/patch-up drama). Keep all celebrity/creator nods strictly playful, respectful, non-defamatory, and tied directly to the educational joke!',
       '- Give comicStamp savage 1-word/2-word viral punch energy (DELULU!, RED FLAG!, COOKED!, AURA -10K, NO CAP!, ROASTED!, CHUNA!, POPAT!, TEA!).',
-      '- Use crisp, playful, family-safe Indian household & Gen-Z roasting (teasing ego, bad math, jugaad pride — never abusive, vulgar, or defamatory).',
+      '- Use crisp, playful, family-safe Indian household & Gen-Z roasting (teasing ego, bad math, jugaad pride, never abusive, vulgar, or defamatory).',
       'Structure rules (OMEGA vertical Reel):',
-      '- Scene 1 (MANDATORY SWAG ENTRY): MUST be `speaker: "bantu"`, `action: "slide_in"`, `energy: "normal"`. Bantu enters on a Rajasthani dholak beat waving cheerfully, introduces himself in hilarious Marwadi swag (e.g., "Padhaaro sa! Naam hai Bantu Bhaiyaa — Jaipur ka asli dimaag..."), AND drops the scroll-stopper viral hook!',
-      '- Scene 2 (MANDATORY SWAG ENTRY): MUST be `speaker: "babli"`, `action: "slide_in"`, `energy: "normal"`. Babli enters on a sparkling Rajasthani ghungroo beat with a joyful wave, introduces herself in sassy bhabi swag (e.g., "Hatt re hero! Main hoon Babli Bhabi — chai-tapri ki CA..."), AND immediately roasts Bantu\'s claim!',
+      '- Scene 1 (MANDATORY SWAG ENTRY): MUST be `speaker: "bantu"`, `action: "slide_in"`, `energy: "normal"`. Bantu enters on a Rajasthani dholak beat waving cheerfully, introduces himself in hilarious Marwadi swag (e.g., "Padhaaro sa! Naam hai Bantu Bhaiyaa, Jaipur ka asli dimaag..."), AND drops the scroll-stopper viral hook!',
+      '- Scene 2 (MANDATORY SWAG ENTRY): MUST be `speaker: "babli"`, `action: "slide_in"`, `energy: "normal"`. Babli enters on a sparkling Rajasthani ghungroo beat with a joyful wave, introduces herself in sassy bhabi swag (e.g., "Hatt re hero! Main hoon Babli Bhabi, chai-tapri ki CA..."), AND immediately roasts Bantu\'s claim!',
       '- Prefer single-speaker scenes (`bantu` or `babli`) for explanations so the opposite half of the screen showcases the big infographic illustration clearly! Save `speaker: "both"` for the funny callback finale, and use `wave_greet` or `pop_in` for enthusiastic welcoming beats!',
       '- Every scene MUST have a distinct cameraShot, high-contrast action, vivid expression + reactionExpression that STRICTLY matches the emotion of that exact spoken line, matching painted backdrop, and punchy SFX sting.',
       '- Visual teaching (CRITICAL): Every scene MUST include a rich `infographic` object to explain the concept visually! Alternate layouts across scenes between `comparison`, `stat_bars` (with `numericValue`), `formula` (3-4 pill equation breakdown), `steps` (3-4 step visual flowchart), and `diagram` (pick the closest `diagramTheme`!). Use `card` sparingly.',
       '- Factual integrity: Every educational fact, formula, or number MUST be accurate. Label analogies clearly as fun analogies.',
-      '- Use expressive TTS vocal bursts inside dialogue (`<laugh>`, `<gasp>`, `<sigh>`, `<breath>`) and comedic ellipses (`...`, `?!`) for authentic Indian acting pauses and reactions — NEVER include tags inside captionText.',
-      '- FLUENT CONVERSATION & COORDINATION: Write natural, flowing, rhythmically balanced Hindi-English sentences (like real friends roasting at a Jaipur chai stall — NEVER robotic fragments). For `both` scenes, make Bantu set up a funny line ending with a beat pause (`...` or `?`) and have Babli immediately fire a razor-sharp callback roast!',
+      '- Use expressive TTS vocal bursts inside dialogue (`<laugh>`, `<gasp>`, `<sigh>`, `<breath>`) and comedic ellipses (`...`, `?!`) for authentic Indian acting pauses and reactions. NEVER include tags inside captionText, and NEVER use em dashes anywhere in any field.',
+      '- FLUENT CONVERSATION & COORDINATION: Write natural, flowing, rhythmically balanced Hindi-English sentences (like real friends roasting at a Jaipur chai stall, NEVER robotic fragments). For `both` scenes, make Bantu set up a funny line ending with a beat pause (`...` or `?`) and have Babli immediately fire a razor-sharp callback roast!',
       '- CRITICAL CAPTION MATCH: `captionText` MUST match `dialogue` word-for-word (only removing `<tags>` and `Bantu:`/`Babli:` prefixes). Never paraphrase, summarize, or drop words!',
-      '- MANDATORY OUTRO SIGN-OFF: The VERY LAST scene MUST end with a cheerful, warm closing line like: "For more such information, follow Bunty Babli ki Kaksha!" (and include the exact matching words in `captionText`).',
-      '- CRITICAL ENERGY CONTRAST: Give every scene genuine theatrical rhythm — use `calm` for sneaky whispers, `normal` for expressive swag banter & punchy teaching, and `hyper` for shocks, savage roasts, huge laughs, and finale dances!',
+      '- MANDATORY OUTRO SIGN-OFF: The VERY LAST scene MUST end with a cheerful, warm closing line like: "For more such information, follow Bantu Babli ki Kaksha!" (and include the exact matching words in `captionText`).',
+      '- CRITICAL ENERGY CONTRAST: Give every scene genuine theatrical rhythm. Use `calm` for sneaky whispers, `normal` for expressive swag banter & punchy teaching, and `hyper` for shocks, savage roasts, huge laughs, and finale dances!',
       languageGuidance,
     ].join('\n');
 
@@ -847,13 +847,30 @@ app.post('/api/generate-reel', async (req, res) => {
           if (sc.energy === 'hyper') sc.energy = 'normal';
         }
       }
-      // Guarantee mandatory Bunty Babli ki Kaksha outro line at the end of EVERY video!
+      // Strip any accidental em dashes & normalize Bunty -> Bantu across generated reel copy!
+      const stripEmDash = (v: unknown) =>
+        typeof v === 'string'
+          ? v
+              .replace(/\s*—\s*/g, ', ')
+              .replace(/\bBunty\s+Babli\s+ki\s+Kaksha\b/gi, 'Bantu Babli ki Kaksha')
+              .replace(/,\s*,+/g, ',')
+              .trim()
+          : v;
+      for (const sc of parsed.scenes) {
+        sc.dialogue = stripEmDash(sc.dialogue);
+        sc.captionText = stripEmDash(sc.captionText);
+        sc.voiceStyle = stripEmDash(sc.voiceStyle);
+        sc.popupTitle = stripEmDash(sc.popupTitle);
+        sc.popupFact = stripEmDash(sc.popupFact);
+        sc.popupLabel = stripEmDash(sc.popupLabel);
+      }
+      // Guarantee mandatory Bantu Babli ki Kaksha outro line at the end of EVERY video!
       const last = parsed.scenes[parsed.scenes.length - 1];
       if (last && typeof last.dialogue === 'string') {
-        if (!/bunty\s+babli\s+ki\s+kaksha/i.test(last.dialogue)) {
-          const outroSpoken = 'For more such information, follow Bunty Babli ki Kaksha!';
+        if (!/bantu\s+babli\s+ki\s+kaksha/i.test(last.dialogue)) {
+          const outroSpoken = 'For more such information, follow Bantu Babli ki Kaksha!';
           last.dialogue = `${last.dialogue.trim()} ${outroSpoken}`;
-          if (typeof last.captionText === 'string' && !/bunty\s+babli\s+ki\s+kaksha/i.test(last.captionText)) {
+          if (typeof last.captionText === 'string' && !/bantu\s+babli\s+ki\s+kaksha/i.test(last.captionText)) {
             last.captionText = `${last.captionText.trim()} ${outroSpoken}`;
           }
           last.durationSec = Math.max(Number(last.durationSec) || 7.0, 8.8);

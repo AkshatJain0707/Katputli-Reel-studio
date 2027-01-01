@@ -69,7 +69,7 @@ export function runReelQaChecks(project: ReelProject): QaCheckResult[] {
       id: 'captions',
       label: 'Caption sync',
       status: 'WARN',
-      detail: `${mismatches.length} scene(s) differ from spoken dialogue — stage auto-syncs to live speech.`,
+      detail: `${mismatches.length} scene(s) differ from spoken dialogue. Stage auto-syncs to live speech.`,
     });
   } else {
     results.push({
@@ -106,7 +106,7 @@ export function runReelQaChecks(project: ReelProject): QaCheckResult[] {
     detail:
       voiced === project.scenes.length
         ? `All ${voiced} scenes have synced voice audio.`
-        : `${voiced}/${project.scenes.length} scenes voiced — generate remaining voices before exporting.`,
+        : `${voiced}/${project.scenes.length} scenes voiced. Generate remaining voices before exporting.`,
   });
 
   // 6. Provenance & disclosure check

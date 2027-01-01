@@ -969,6 +969,17 @@ async function waitForEncoderQueue(encoder: VideoEncoder | AudioEncoder, maxQueu
   }
 }
 
+function fastYield(): Promise<void> {
+  if (typeof MessageChannel !== 'undefined') {
+    return new Promise<void>((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => resolve();
+      ch.port2.postMessage(null);
+    });
+  }
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
 function createFastRenderSurface(
   width: number,
   height: number,
@@ -978,7 +989,7 @@ function createFastRenderSurface(
 } {
   if (typeof OffscreenCanvas !== 'undefined') {
     const off = new OffscreenCanvas(width, height);
-    const ctx = off.getContext('2d', { alpha: false, desynchronized: true });
+    const ctx = off.getContext('2d', { alpha: false });
     if (ctx) {
       return { canvas: off, ctx };
     }
@@ -986,7 +997,7 @@ function createFastRenderSurface(
   const el = document.createElement('canvas');
   el.width = width;
   el.height = height;
-  const ctx = el.getContext('2d', { alpha: false, desynchronized: true });
+  const ctx = el.getContext('2d', { alpha: false });
   if (!ctx) {
     throw new Error('Could not create offscreen 2D canvas for video export.');
   }
@@ -1099,11 +1110,11 @@ export async function exportReelOffline(opts: OfflineExportOptions): Promise<Off
   });
 
   try {
-    // 4. Encode complete audio track in clean 1024-sample f32-planar chunks
+    // 4. Encode complete audio track in fast 4096-sample f32-planar chunks (4x fewer IPC calls!)
     onProgress?.(0.08, `Encoding audio track (${codec.label})...`);
     const left = audioBuffer.getChannelData(0);
     const right = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : left;
-    const chunkFrames = 1024;
+    const chunkFrames = 4096;
     const totalSamples = audioBuffer.length;
 
     for (let offset = 0; offset < totalSamples; offset += chunkFrames) {
@@ -1129,8 +1140,8 @@ export async function exportReelOffline(opts: OfflineExportOptions): Promise<Off
         audioData.close();
       }
 
-      if (audioEncoder.encodeQueueSize > 24) {
-        await waitForEncoderQueue(audioEncoder, 12);
+      if (audioEncoder.encodeQueueSize > 32) {
+        await waitForEncoderQueue(audioEncoder, 16);
       }
     }
     await audioEncoder.flush();
@@ -1153,10 +1164,12 @@ export async function exportReelOffline(opts: OfflineExportOptions): Promise<Off
     const OUTRO_FADE_SEC = 0.36;
 
     const cleanMix: AudioMixSettings = { ...mix, showSafeZone: false };
-    const keyframeInterval = fps * 2; // 2.0s GOP keeps hardware/software encoding fast & seeking crisp
+    const keyframeInterval = fps * 2; // 2.0s GOP keeps encoding blazing fast & seeking crisp
+    const needsScale = scaleX !== 1 || scaleY !== 1;
     let sceneCursor = 0;
     let cachedOutgoingForScene = -1;
-    let lastYieldMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const renderStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let lastYieldMs = renderStartMs;
 
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       throwIfAborted(signal);
@@ -1173,7 +1186,7 @@ export async function exportReelOffline(opts: OfflineExportOptions): Promise<Off
       // Capture outgoing scene tail frame ONCE per scene boundary so cross-dissolve never double-renders!
       if (st.index > 0 && sceneLocalTime < SCENE_DISSOLVE_SEC && cachedOutgoingForScene !== st.index) {
         const prevSt = timings[st.index - 1];
-        prevCtx2d.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+        if (needsScale) prevCtx2d.setTransform(scaleX, 0, 0, scaleY, 0, 0);
         renderFrame({
           ctx: prevCtx2d,
           project,
@@ -1192,7 +1205,7 @@ export async function exportReelOffline(opts: OfflineExportOptions): Promise<Off
         cachedOutgoingForScene = st.index;
       }
 
-      ctx2d.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+      if (needsScale) ctx2d.setTransform(scaleX, 0, 0, scaleY, 0, 0);
       renderFrame({
         ctx: ctx2d,
         project,
@@ -1215,7 +1228,7 @@ export async function exportReelOffline(opts: OfflineExportOptions): Promise<Off
         const outAlpha = 1 - dissolveT;
         if (outAlpha > 0.005) {
           ctx2d.save();
-          ctx2d.setTransform(1, 0, 0, 1, 0, 0);
+          if (needsScale) ctx2d.setTransform(1, 0, 0, 1, 0, 0);
           ctx2d.globalAlpha = outAlpha;
           ctx2d.drawImage(prevCanvas as CanvasImageSource, 0, 0);
           ctx2d.restore();
@@ -1227,7 +1240,7 @@ export async function exportReelOffline(opts: OfflineExportOptions): Promise<Off
         const dark = 1 - easeInOutCubic(clamp01(reelTimeSec / INTRO_FADE_SEC));
         if (dark > 0.004) {
           ctx2d.save();
-          ctx2d.setTransform(1, 0, 0, 1, 0, 0);
+          if (needsScale) ctx2d.setTransform(1, 0, 0, 1, 0, 0);
           ctx2d.fillStyle = `rgba(17, 16, 19, ${dark.toFixed(3)})`;
           ctx2d.fillRect(0, 0, width, height);
           ctx2d.restore();
@@ -1236,7 +1249,7 @@ export async function exportReelOffline(opts: OfflineExportOptions): Promise<Off
         const dark = 1 - easeInOutCubic(clamp01((totalDurationSec - reelTimeSec) / OUTRO_FADE_SEC));
         if (dark > 0.004) {
           ctx2d.save();
-          ctx2d.setTransform(1, 0, 0, 1, 0, 0);
+          if (needsScale) ctx2d.setTransform(1, 0, 0, 1, 0, 0);
           ctx2d.fillStyle = `rgba(17, 16, 19, ${dark.toFixed(3)})`;
           ctx2d.fillRect(0, 0, width, height);
           ctx2d.restore();
@@ -1255,17 +1268,23 @@ export async function exportReelOffline(opts: OfflineExportOptions): Promise<Off
         videoFrame.close();
       }
 
-      if (videoEncoder.encodeQueueSize > 16) {
-        await waitForEncoderQueue(videoEncoder, 8);
+      if (videoEncoder.encodeQueueSize > 24) {
+        await waitForEncoderQueue(videoEncoder, 12);
       }
 
-      // Time-sliced UI yield (~65ms) keeps Cancel responsive without wasting 4-15ms sleeping every 2 frames!
+      // Ultra-fast MessageChannel yield (~120ms) keeps Cancel responsive with zero 4ms timer sleeps!
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (nowMs - lastYieldMs >= 65 || frameIdx === totalFrames - 1) {
+      if (nowMs - lastYieldMs >= 120 || frameIdx === totalFrames - 1) {
         lastYieldMs = nowMs;
         const pct = 0.1 + (frameIdx / Math.max(1, totalFrames - 1)) * 0.86;
-        onProgress?.(pct, `Rendering frame ${frameIdx + 1}/${totalFrames} (${codec.label})...`);
-        await new Promise<void>((r) => setTimeout(r, 0));
+        const elapsedSec = Math.max(0.05, (nowMs - renderStartMs) / 1000);
+        const speedFps = Math.round((frameIdx + 1) / elapsedSec);
+        const remainSec = Math.max(0, Math.round((totalFrames - frameIdx - 1) / Math.max(1, speedFps)));
+        onProgress?.(
+          pct,
+          `Frame ${frameIdx + 1}/${totalFrames} · ${speedFps} fps · ~${remainSec}s left (${codec.label})`,
+        );
+        await fastYield();
       }
     }
 

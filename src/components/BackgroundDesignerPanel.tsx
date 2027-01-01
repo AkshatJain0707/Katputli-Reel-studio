@@ -83,7 +83,7 @@ export function BackgroundDesignerPanel({
               Background designer
             </h2>
             <p className="mt-0.5 text-xs text-[#A3998E]">
-              Design Scene {activeSceneIndex + 1}&apos;s stage live — colors, patterns, lights, curtains, or your own image.
+              Design Scene {activeSceneIndex + 1}&apos;s stage live: colors, patterns, lights, curtains, or your own image.
             </p>
           </div>
           {isCustomActive && (

@@ -42,6 +42,71 @@ function getVignetteCanvas(w: number, h: number): HTMLCanvasElement | null {
   vignetteCache = { w, h, canvas: c };
   return c;
 }
+
+function imgCacheKey(img: HTMLImageElement | null): string {
+  if (!img || !img.complete || img.naturalWidth <= 0) return '';
+  const s = img.src || '';
+  return `${s.length}:${s.slice(-24)}`;
+}
+
+const backdropCache = new Map<string, HTMLCanvasElement>();
+function getCachedBackdropCanvas(
+  scene: ReelScene,
+  w: number,
+  h: number,
+  seed: number,
+  customBgImg: HTMLImageElement | null,
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const key = `${scene.backdrop}|${w}x${h}|${seed}|${scene.customBackdrop?.enabled ? JSON.stringify({ ...scene.customBackdrop, customImageUrl: '' }) : '0'}|${imgCacheKey(customBgImg)}`;
+  const hit = backdropCache.get(key);
+  if (hit) return hit;
+
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const bctx = c.getContext('2d');
+  if (!bctx) return null;
+  drawBackdrop(bctx, scene.backdrop, w, h, 0.8, 0, seed, scene.customBackdrop, customBgImg);
+  if (backdropCache.size > 16) {
+    const first = backdropCache.keys().next().value;
+    if (first !== undefined) backdropCache.delete(first);
+  }
+  backdropCache.set(key, c);
+  return c;
+}
+
+const INFO_CACHE_TOP = 120;
+const INFO_CACHE_H = 980;
+const infographicCache = new Map<string, HTMLCanvasElement>();
+function getCachedInfographicCanvas(
+  scene: ReelScene,
+  w: number,
+  placement: 'top' | 'left' | 'right',
+  sceneDur: number,
+  conceptImg: HTMLImageElement | null,
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const infoKey = scene.infographic ? JSON.stringify({ ...scene.infographic, imageUrl: '' }) : '0';
+  const key = `${scene.id}|${placement}|${w}|${scene.popupTitle}|${scene.popupFact}|${infoKey}|${imgCacheKey(conceptImg)}`;
+  const hit = infographicCache.get(key);
+  if (hit) return hit;
+
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = INFO_CACHE_H;
+  const ictx = c.getContext('2d');
+  if (!ictx) return null;
+  ictx.translate(0, -INFO_CACHE_TOP);
+  // Render settled board (past 0.55s entrance pop, zero float offset)
+  drawEducationalInfographic(ictx, scene, w, Math.max(1.2, Math.min(sceneDur * 0.5, 2.0)), Math.max(4, sceneDur), conceptImg, placement);
+  if (infographicCache.size > 24) {
+    const first = infographicCache.keys().next().value;
+    if (first !== undefined) infographicCache.delete(first);
+  }
+  infographicCache.set(key, c);
+  return c;
+}
 function getConceptImage(url?: string): HTMLImageElement | null {
   if (!url) return null;
   let img = conceptImgCache.get(url);
@@ -806,7 +871,7 @@ function drawEndCardStamp(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#FFE8A3';
-  ctx.fillText('Follow Bunty Babli ki Kaksha!', 0, 2, bw - 56);
+  ctx.fillText('Follow Bantu Babli ki Kaksha!', 0, 2, bw - 56);
   ctx.restore();
 }
 
@@ -1096,23 +1161,30 @@ export function renderFrame(input: RenderFrameInput): void {
   if (!input.exportSmooth) {
     ctx.imageSmoothingQuality = 'high';
   }
-  ctx.clearRect(0, 0, w, h);
 
-  // 1. Painted Rajasthani backdrop (or user-designed custom background!)
+  // 1. Painted Rajasthani backdrop (cached offscreen during export for blazing speed!)
   const customBgImg = scene.customBackdrop?.enabled
     ? getConceptImage(scene.customBackdrop.customImageUrl)
     : null;
-  drawBackdrop(
-    ctx,
-    scene.backdrop,
-    w,
-    h,
-    globalAnimT,
-    cam.panX,
-    project.seed,
-    scene.customBackdrop,
-    customBgImg,
-  );
+  const cachedBg = input.exportSmooth
+    ? getCachedBackdropCanvas(scene, w, h, project.seed, customBgImg)
+    : null;
+  if (cachedBg) {
+    ctx.drawImage(cachedBg, 0, 0);
+  } else {
+    ctx.clearRect(0, 0, w, h);
+    drawBackdrop(
+      ctx,
+      scene.backdrop,
+      w,
+      h,
+      globalAnimT,
+      cam.panX,
+      project.seed,
+      scene.customBackdrop,
+      customBgImg,
+    );
+  }
 
   // Sync expression beats & lip movement cleanly AFTER any entry BG music lead-in!
   const leadIn = input.isPlaying ? Math.max(0, input.entryLeadInSec ?? 0) : 0;
@@ -1360,8 +1432,8 @@ export function renderFrame(input: RenderFrameInput): void {
       }
     }
 
-    // Single crisp cartoon afterimage smear echo during wild jumps, spins, slides & roasts
-    if (pose.smearStrength > 0.08) {
+    // Single crisp cartoon afterimage smear echo during live playback (skipped in exportSmooth for 2x speed!)
+    if (!input.exportSmooth && pose.smearStrength > 0.08) {
       const sAmt = Math.min(1, pose.smearStrength);
       ctx.save();
       ctx.globalAlpha = sAmt * 0.3;
@@ -1450,15 +1522,26 @@ export function renderFrame(input: RenderFrameInput): void {
   }
   const conceptImg = getConceptImage(scene.infographic?.imageUrl);
   if (boardPlacement !== 'top' || hasRichBoard) {
-    drawEducationalInfographic(
-      ctx,
-      scene,
-      w,
-      input.isPlaying ? sceneLocalTime : Math.max(1.2, clockT % sceneDur),
-      sceneDur,
-      conceptImg,
-      boardPlacement,
-    );
+    const canUseCachedBoard =
+      input.exportSmooth &&
+      sceneLocalTime > 0.65 &&
+      sceneLocalTime < sceneDur - 0.35;
+    const cachedBoard = canUseCachedBoard
+      ? getCachedInfographicCanvas(scene, w, boardPlacement, sceneDur, conceptImg)
+      : null;
+    if (cachedBoard) {
+      ctx.drawImage(cachedBoard, 0, INFO_CACHE_TOP + Math.sin(sceneLocalTime * 2.1) * 2.5);
+    } else {
+      drawEducationalInfographic(
+        ctx,
+        scene,
+        w,
+        input.isPlaying ? sceneLocalTime : Math.max(1.2, clockT % sceneDur),
+        sceneDur,
+        conceptImg,
+        boardPlacement,
+      );
+    }
   } else {
     drawEducationalPopup(ctx, scene, w, sceneLocalTime, sceneDur);
   }

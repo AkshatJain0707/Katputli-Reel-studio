@@ -80,7 +80,7 @@ export function ExportPanel({
           <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#141216] p-1">
             {(
               [
-                { id: 30, label: '30 fps Smooth' },
+                { id: 30, label: '30 fps Fast' },
                 { id: 60, label: '60 fps Ultra' },
               ] as const
             ).map((opt) => (
@@ -386,7 +386,7 @@ export function ExportPanel({
             <dt className="text-[#8A8177]">Never do</dt>
             <dd className="mt-1 space-y-1 text-[#C7BEB3]">
               {project.styleContract.neverDo.map((rule, i) => (
-                <div key={i}>— {rule}</div>
+                <div key={i}>• {rule}</div>
               ))}
             </dd>
           </div>
