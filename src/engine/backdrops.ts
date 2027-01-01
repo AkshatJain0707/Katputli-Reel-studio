@@ -1,5 +1,192 @@
-import type { BackdropId } from '../types.ts';
+import type { BackdropId, BackdropPatternId, CustomBackdropConfig } from '../types.ts';
 import { mulberry32 } from './math.ts';
+
+export const BACKGROUND_THEME_PRESETS: Array<{
+  id: string;
+  label: string;
+  config: CustomBackdropConfig;
+}> = [
+  {
+    id: 'royal_haveli',
+    label: 'Royal Haveli',
+    config: {
+      enabled: true,
+      skyTop: '#1D2B4F',
+      skyMid: '#B65D3B',
+      skyBottom: '#E89B4D',
+      floorColor: '#5B2B17',
+      accentColor: '#F4C578',
+      curtainColor: '#7D1924',
+      showCurtains: true,
+      showToran: true,
+      showFairyLights: false,
+      showSpotlight: true,
+      showMotes: true,
+      pattern: 'jaali_arches',
+      glowIntensity: 0.72,
+      customImageDim: 0.25,
+    },
+  },
+  {
+    id: 'pink_city_night',
+    label: 'Pink City Night',
+    config: {
+      enabled: true,
+      skyTop: '#140F2D',
+      skyMid: '#6E2447',
+      skyBottom: '#C94B63',
+      floorColor: '#2B1325',
+      accentColor: '#FFD166',
+      curtainColor: '#5E1131',
+      showCurtains: false,
+      showToran: true,
+      showFairyLights: true,
+      showSpotlight: true,
+      showMotes: true,
+      pattern: 'jharokha',
+      glowIntensity: 0.75,
+      customImageDim: 0.25,
+    },
+  },
+  {
+    id: 'mela_carnival',
+    label: 'Mela Carnival',
+    config: {
+      enabled: true,
+      skyTop: '#3C0E23',
+      skyMid: '#A6283B',
+      skyBottom: '#E85D04',
+      floorColor: '#3B1822',
+      accentColor: '#FFE066',
+      curtainColor: '#9B112B',
+      showCurtains: true,
+      showToran: true,
+      showFairyLights: true,
+      showSpotlight: true,
+      showMotes: true,
+      pattern: 'mela_stripes',
+      glowIntensity: 0.85,
+      customImageDim: 0.25,
+    },
+  },
+  {
+    id: 'monsoon_peacock',
+    label: 'Peacock Court',
+    config: {
+      enabled: true,
+      skyTop: '#0B253A',
+      skyMid: '#115E6E',
+      skyBottom: '#1F9E89',
+      floorColor: '#0D2B36',
+      accentColor: '#FDE047',
+      curtainColor: '#0F4C5C',
+      showCurtains: true,
+      showToran: false,
+      showFairyLights: true,
+      showSpotlight: true,
+      showMotes: true,
+      pattern: 'polka_mandala',
+      glowIntensity: 0.65,
+      customImageDim: 0.25,
+    },
+  },
+  {
+    id: 'sunset_rooftop',
+    label: 'Sunset Terrace',
+    config: {
+      enabled: true,
+      skyTop: '#2E1A47',
+      skyMid: '#D1495B',
+      skyBottom: '#F79D65',
+      floorColor: '#3D2228',
+      accentColor: '#FFE8A3',
+      curtainColor: '#721E36',
+      showCurtains: false,
+      showToran: false,
+      showFairyLights: true,
+      showSpotlight: true,
+      showMotes: true,
+      pattern: 'starfield',
+      glowIntensity: 0.68,
+      customImageDim: 0.25,
+    },
+  },
+  {
+    id: 'comedy_club',
+    label: 'Comedy Club',
+    config: {
+      enabled: true,
+      skyTop: '#160B24',
+      skyMid: '#2D1445',
+      skyBottom: '#5E1742',
+      floorColor: '#1B1026',
+      accentColor: '#FF5D8F',
+      curtainColor: '#4A0E2E',
+      showCurtains: true,
+      showToran: false,
+      showFairyLights: false,
+      showSpotlight: true,
+      showMotes: true,
+      pattern: 'brick_courtyard',
+      glowIntensity: 0.88,
+      customImageDim: 0.25,
+    },
+  },
+  {
+    id: 'village_chaupal',
+    label: 'Desi Chaupal',
+    config: {
+      enabled: true,
+      skyTop: '#1B3A4B',
+      skyMid: '#7F4F24',
+      skyBottom: '#C08552',
+      floorColor: '#432818',
+      accentColor: '#F4A21B',
+      curtainColor: '#6F1D1B',
+      showCurtains: false,
+      showToran: true,
+      showFairyLights: true,
+      showSpotlight: true,
+      showMotes: true,
+      pattern: 'jaali_arches',
+      glowIntensity: 0.62,
+      customImageDim: 0.25,
+    },
+  },
+  {
+    id: 'roast_arena',
+    label: 'Roast Showdown',
+    config: {
+      enabled: true,
+      skyTop: '#1A0710',
+      skyMid: '#6E1423',
+      skyBottom: '#B23A48',
+      floorColor: '#1F0C13',
+      accentColor: '#FACC15',
+      curtainColor: '#590D22',
+      showCurtains: true,
+      showToran: false,
+      showFairyLights: false,
+      showSpotlight: true,
+      showMotes: true,
+      pattern: 'speed_rays',
+      glowIntensity: 0.92,
+      customImageDim: 0.25,
+    },
+  },
+];
+
+export const BACKDROP_PATTERN_OPTIONS: Array<{ id: BackdropPatternId; label: string }> = [
+  { id: 'jaali_arches', label: 'Jaali Arches' },
+  { id: 'jharokha', label: 'Jharokha Windows' },
+  { id: 'mela_stripes', label: 'Mela Stripes' },
+  { id: 'polka_mandala', label: 'Royal Mandala' },
+  { id: 'starfield', label: 'Starry Moon' },
+  { id: 'brick_courtyard', label: 'Brick Wall' },
+  { id: 'chalk_grid', label: 'Chalk Grid' },
+  { id: 'speed_rays', label: 'Comic Rays' },
+  { id: 'none', label: 'Clean Gradient' },
+];
 
 function drawScallopedArch(
   ctx: CanvasRenderingContext2D,
@@ -136,6 +323,300 @@ function drawFloatingMotes(
   ctx.restore();
 }
 
+function drawFairyLightString(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  y: number,
+  t: number,
+  accent: string,
+) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(20, 16, 18, 0.72)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(0, y);
+  ctx.quadraticCurveTo(w / 2, y + 86, w, y - 4);
+  ctx.stroke();
+  for (let i = 0; i <= 12; i++) {
+    const u = i / 12;
+    const bx = u * w;
+    const by = (1 - u) * (1 - u) * y + 2 * (1 - u) * u * (y + 86) + u * u * (y - 4);
+    const pulse = 0.72 + 0.28 * Math.sin(t * 3.4 + i * 0.9);
+    const glow = ctx.createRadialGradient(bx, by + 12, 2, bx, by + 12, 48 * pulse);
+    glow.addColorStop(0, accent);
+    glow.addColorStop(1, 'rgba(255, 190, 90, 0)');
+    ctx.globalAlpha = 0.72;
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(bx, by + 12, 48 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#FFF9DF';
+    ctx.beginPath();
+    ctx.arc(bx, by + 12, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawDesignerCurtains(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  t: number,
+  curtainColor: string,
+  accentColor: string,
+) {
+  const drawSide = (side: -1 | 1) => {
+    const baseX = side === -1 ? 0 : w;
+    ctx.save();
+    for (let i = 0; i < 4; i++) {
+      const cw = 52;
+      const offset = side * (i * 34);
+      const sway = Math.sin(t * 1.45 + i) * 6;
+      ctx.fillStyle = curtainColor;
+      ctx.beginPath();
+      ctx.moveTo(baseX + offset, 0);
+      ctx.lineTo(baseX + offset + side * cw, 0);
+      ctx.quadraticCurveTo(baseX + offset + side * cw + sway, h * 0.48, baseX + offset + side * cw * 0.82, h * 0.76);
+      ctx.lineTo(baseX + offset, h * 0.76);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.08)';
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+  drawSide(-1);
+  drawSide(1);
+
+  // Scalloped valance drape at top
+  ctx.save();
+  ctx.fillStyle = curtainColor;
+  ctx.fillRect(0, 0, w, 170);
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  for (let x = 0; x <= w; x += 180) {
+    ctx.moveTo(x, 170);
+    ctx.quadraticCurveTo(x + 90, 224, x + 180, 170);
+  }
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawCustomBackdrop(
+  ctx: CanvasRenderingContext2D,
+  cfg: CustomBackdropConfig,
+  w: number,
+  h: number,
+  t: number,
+  camOffsetX: number,
+  seed: number,
+  customImg?: HTMLImageElement | null,
+) {
+  const px = -camOffsetX * 0.22;
+
+  // Base gradient wall
+  const bg = ctx.createLinearGradient(0, 0, 0, h * 0.76);
+  bg.addColorStop(0, cfg.skyTop || '#1D2B4F');
+  bg.addColorStop(0.54, cfg.skyMid || '#B65D3B');
+  bg.addColorStop(1, cfg.skyBottom || '#E89B4D');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Optional uploaded background image drawn full-bleed cover-fit behind stage accents
+  if (customImg && customImg.complete && customImg.naturalWidth > 0) {
+    const imgRatio = customImg.naturalWidth / customImg.naturalHeight;
+    const stageRatio = w / h;
+    let dw = w;
+    let dh = h;
+    let dx = 0;
+    let dy = 0;
+    if (imgRatio > stageRatio) {
+      dh = h;
+      dw = h * imgRatio;
+      dx = (w - dw) / 2;
+    } else {
+      dw = w;
+      dh = w / imgRatio;
+      dy = (h - dh) / 2;
+    }
+    ctx.drawImage(customImg, dx + px * 0.2, dy, dw, dh);
+    const dim = Math.max(0, Math.min(0.85, cfg.customImageDim ?? 0.25));
+    if (dim > 0) {
+      ctx.fillStyle = `rgba(12, 8, 12, ${dim})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+  } else {
+    // Architectural / festive backdrop pattern
+    if (cfg.pattern === 'jaali_arches') {
+      drawScallopedArch(ctx, w * 0.5 + px, h * 0.22, 680, 820, 'rgba(0,0,0,0.28)', cfg.accentColor);
+      drawScallopedArch(ctx, w * 0.5 + px, h * 0.3, 500, 700, 'rgba(0,0,0,0.22)');
+      ctx.fillStyle = 'rgba(0,0,0,0.16)';
+      ctx.fillRect(0, h * 0.14, 96, h * 0.6);
+      ctx.fillRect(w - 96, h * 0.14, 96, h * 0.6);
+    } else if (cfg.pattern === 'jharokha') {
+      drawScallopedArch(ctx, w * 0.2 + px * 0.7, h * 0.32, 230, 420, 'rgba(0,0,0,0.26)', cfg.accentColor);
+      drawScallopedArch(ctx, w * 0.8 + px * 0.7, h * 0.32, 230, 420, 'rgba(0,0,0,0.26)', cfg.accentColor);
+      drawScallopedArch(ctx, w * 0.5 + px * 0.9, h * 0.26, 360, 500, 'rgba(0,0,0,0.2)', cfg.accentColor);
+    } else if (cfg.pattern === 'mela_stripes') {
+      const stripeW = 90;
+      for (let i = -2; i < Math.ceil(w / stripeW) + 3; i++) {
+        const sx = i * stripeW + px * 0.4;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)';
+        ctx.beginPath();
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx + stripeW, 0);
+        ctx.lineTo(sx + stripeW - 14, 320);
+        ctx.quadraticCurveTo(sx + stripeW / 2 - 14, 355, sx - 14, 320);
+        ctx.closePath();
+        ctx.fill();
+      }
+      drawScallopedArch(ctx, w * 0.5 + px * 0.6, h * 0.29, 540, 680, 'rgba(0,0,0,0.18)', cfg.accentColor);
+    } else if (cfg.pattern === 'polka_mandala') {
+      ctx.save();
+      ctx.translate(w / 2 + px * 0.3, h * 0.44);
+      ctx.rotate(t * 0.1);
+      ctx.strokeStyle = cfg.accentColor;
+      ctx.globalAlpha = 0.24;
+      ctx.lineWidth = 4;
+      for (let r = 130; r <= 420; r += 90) {
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(Math.cos(a) * 260, Math.sin(a) * 260, 44, 18, a, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (cfg.pattern === 'starfield') {
+      const rnd = mulberry32(seed + 41);
+      for (let i = 0; i < 72; i++) {
+        const sx = rnd() * w;
+        const sy = rnd() * h * 0.58;
+        const sr = 1.5 + rnd() * 3.8;
+        const tw = 0.35 + 0.65 * (Math.sin(t * (1.8 + rnd() * 2) + i) * 0.5 + 0.5);
+        ctx.fillStyle = `rgba(255, 247, 214, ${tw.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const mx = w * 0.5 + px * 0.35;
+      const my = 450;
+      ctx.fillStyle = cfg.accentColor;
+      ctx.globalAlpha = 0.9;
+      ctx.beginPath();
+      ctx.arc(mx, my, 120, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    } else if (cfg.pattern === 'brick_courtyard') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 3;
+      const bh = 58;
+      const bw = 128;
+      for (let row = 0; row < 24; row++) {
+        const y = row * bh;
+        const off = (row % 2) * (bw / 2);
+        for (let col = -1; col < 10; col++) {
+          ctx.strokeRect(col * bw + off + px * 0.3, y, bw, bh);
+        }
+      }
+      ctx.restore();
+    } else if (cfg.pattern === 'chalk_grid') {
+      ctx.save();
+      ctx.strokeStyle = cfg.accentColor;
+      ctx.globalAlpha = 0.14;
+      ctx.lineWidth = 2;
+      for (let x = ((px * 0.4) % 72); x < w; x += 72) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h * 0.72);
+        ctx.stroke();
+      }
+      for (let y = 0; y < h * 0.72; y += 72) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (cfg.pattern === 'speed_rays') {
+      ctx.save();
+      ctx.translate(w / 2, h * 0.45);
+      ctx.rotate(t * 0.16);
+      for (let i = 0; i < 18; i++) {
+        ctx.rotate(Math.PI / 9);
+        ctx.fillStyle = i % 2 === 0 ? cfg.accentColor : '#FFFFFF';
+        ctx.globalAlpha = i % 2 === 0 ? 0.16 : 0.06;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-92, -1350);
+        ctx.lineTo(92, -1350);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  // Center warm glow / spotlight
+  if (cfg.showSpotlight && cfg.glowIntensity > 0.02) {
+    const spot = ctx.createRadialGradient(w * 0.5 + px * 0.25, h * 0.42, 40, w * 0.5 + px * 0.25, h * 0.42, 620);
+    spot.addColorStop(0, cfg.accentColor);
+    spot.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.save();
+    ctx.globalAlpha = 0.42 * cfg.glowIntensity;
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+
+  // Stage floor with perspective tile lines
+  const floor = ctx.createLinearGradient(0, h * 0.68, 0, h);
+  floor.addColorStop(0, cfg.floorColor || '#4A2817');
+  floor.addColorStop(1, '#140C0D');
+  ctx.fillStyle = floor;
+  ctx.fillRect(0, h * 0.68, w, h * 0.32);
+  ctx.strokeStyle = cfg.accentColor;
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(0, h * 0.68);
+  ctx.lineTo(w, h * 0.68);
+  ctx.stroke();
+
+  ctx.save();
+  ctx.strokeStyle = cfg.accentColor;
+  ctx.globalAlpha = 0.15;
+  ctx.lineWidth = 2;
+  for (let i = -3; i <= 3; i++) {
+    ctx.beginPath();
+    ctx.moveTo(w / 2 + i * 95 + px * 0.5, h * 0.68);
+    ctx.lineTo(w / 2 + i * 260 + px, h);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  if (cfg.showCurtains) {
+    drawDesignerCurtains(ctx, w, h, t, cfg.curtainColor || '#7D1924', cfg.accentColor || '#E09F3E');
+  }
+  if (cfg.showFairyLights) {
+    drawFairyLightString(ctx, w, 245, t, cfg.accentColor || '#FFE08A');
+  }
+  if (cfg.showToran) {
+    drawMarigoldToran(ctx, w, cfg.showCurtains ? 175 : 210, t, px);
+  }
+  if (cfg.showMotes) {
+    drawFloatingMotes(ctx, w, h, t, seed + 17, cfg.accentColor || '#FFE39F', 28);
+  }
+}
+
 export function drawBackdrop(
   ctx: CanvasRenderingContext2D,
   backdrop: BackdropId,
@@ -144,7 +625,13 @@ export function drawBackdrop(
   t: number,
   camOffsetX: number,
   seed: number,
+  customBackdrop?: CustomBackdropConfig,
+  customImg?: HTMLImageElement | null,
 ) {
+  if (customBackdrop?.enabled) {
+    drawCustomBackdrop(ctx, customBackdrop, w, h, t, camOffsetX, seed, customImg);
+    return;
+  }
   const px = -camOffsetX * 0.22;
 
   if (backdrop === 'haveli') {

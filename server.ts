@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
+import http from 'node:http';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -60,10 +62,13 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   }
   if (isRateLimitError(err)) {
     const retryMatch = raw.match(/retry in\s+([0-9hms.\s]+?)(?:\s+or\b|\.)/i);
-    const retryHint = retryMatch ? ` Retry in ${retryMatch[1].trim()}` : ' Wait a moment';
+    const retryHint = retryMatch ? ` Retry in ${retryMatch[1].trim()}` : ' Please retry later';
+    const isDaily = /per day|10 requests/i.test(raw);
     return {
       status: 429,
-      message: `Daily voice rate limit reached.${retryHint}, or switch to a billing-enabled API key in Settings > Secrets to raise your quota.`,
+      message: isDaily
+        ? `Free Tier daily TTS limit reached (10 requests/day).${retryHint}, or add a billing-enabled Gemini API key in Settings > Secrets.`
+        : `Voice rate limit reached.${retryHint}, or use a billing-enabled Gemini API key in Settings > Secrets.`,
     };
   }
   if (lower.includes('not_found') || lower.includes('404')) {
@@ -80,18 +85,85 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
 
 function stripVocalTagsForLite(text: string): { cleanText: string; cue: string } {
   const hints: string[] = [];
-  if (/<laugh>/i.test(text)) hints.push('cheerful playful giggle energy');
-  if (/<gasp>/i.test(text)) hints.push('surprised dramatic shock');
-  if (/<sigh>/i.test(text)) hints.push('comedic exasperated sigh');
-  if (/<breath>/i.test(text)) hints.push('natural expressive pause');
+  if (/<laugh>/i.test(text)) hints.push('burst into genuine infectious desi chuckling');
+  if (/<gasp>/i.test(text)) hints.push('sharp startled intake of breath in shock');
+  if (/<sigh>/i.test(text)) hints.push('long theatrical exasperated comedy sigh');
+  if (/<breath>/i.test(text)) hints.push('dramatic comedic pause before punchline');
+  // Preserve real vocal interjections for lite-tts so laughs/gasps/sighs are AUDIBLY acted rather than deleted!
   const cleanText = text
+    .replace(/<laugh>/gi, ' हा-हा-हा! ')
+    .replace(/<gasp>/gi, ' अरे-रे! ')
+    .replace(/<sigh>/gi, ' हाय... ')
+    .replace(/<breath>/gi, ' ... ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return {
     cleanText: cleanText || text.trim(),
-    cue: hints.length > 0 ? ` Expressive cues: ${hints.join(', ')}.` : '',
+    cue: hints.length > 0 ? ` Vocal acting beats: ${hints.join(', ')}.` : '',
   };
+}
+
+function buildLineEmotionalArc(text: string): string {
+  const arcs: string[] = [];
+  if (/\?!|!\?|chuna|barbaad|kahan|beizzati|popat/i.test(text)) {
+    arcs.push('swing wildly from squinting disbelief straight into soaring cracked-voice panicked drama');
+  }
+  if (/\.\.\./.test(text)) {
+    arcs.push('stretch suspense dramatically on "..." beats then burst lightning-fast on the punchline');
+  }
+  if (/\?/.test(text)) {
+    arcs.push('give classic Indian rising eyebrow-lift lilt ("...है ना? / ...क्या?") on questions');
+  }
+  if (/padhaaro|ambani|hero|zero|genius|dimaag/i.test(text)) {
+    arcs.push('boom proudly like a goofy village hero flexing over kulhad chai with chest puffed out');
+  }
+  if (/hatt|maama|sasural|whatsapp|buffet|pol khol|ca sahab|warna|phokat/i.test(text)) {
+    arcs.push('deliver blistering typical Indian mohalla teasing sass with cheeky mock-innocence and sparkling giggles');
+  }
+  if (/63,?500|68,?000|18%|gst|fee/i.test(text)) {
+    arcs.push('punch numbers with stunned theatrical shock as if reading the electricity bill in summer');
+  }
+  return arcs.length > 0
+    ? ` DESI EMOTIONAL ROLLERCOASTER: ${arcs.join('; ')}.`
+    : ' DESI EMOTIONAL ROLLERCOASTER: swing pitch, speed, warmth, and playful sighs like a live Rajasthani puppet-master — NEVER monotone.';
+}
+
+/** Gently normalizes 16-bit mono PCM volume so alternating Bantu & Babli clips sit evenly in the same courtyard! */
+function normalizePcmLoudness(pcm: Buffer, targetRms = 0.22): Buffer {
+  const sampleCount = Math.floor(pcm.length / 2);
+  if (sampleCount < 16) return pcm;
+  let sumSq = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const s = pcm.readInt16LE(i * 2) / 32768;
+    sumSq += s * s;
+  }
+  const rms = Math.sqrt(sumSq / sampleCount);
+  if (rms < 0.01) return pcm;
+  const gain = Math.min(2.2, Math.max(0.55, targetRms / rms));
+  const out = Buffer.allocUnsafe(pcm.length);
+  for (let i = 0; i < sampleCount; i++) {
+    const v = Math.round(pcm.readInt16LE(i * 2) * gain);
+    out.writeInt16LE(Math.max(-32767, Math.min(32767, v)), i * 2);
+  }
+  return out;
+}
+
+/** Smooth 14ms cosine fade-in/out on 16-bit mono PCM chunks to eliminate clicks/pops between alternating speakers. */
+function fadePcmEdges(pcm: Buffer, sampleRate: number, fadeMs = 14): Buffer {
+  const sampleCount = Math.floor(pcm.length / 2);
+  const fadeSamples = Math.min(Math.floor(sampleCount / 4), Math.floor((sampleRate * fadeMs) / 1000));
+  if (fadeSamples < 4) return pcm;
+  const out = Buffer.from(pcm);
+  for (let i = 0; i < fadeSamples; i++) {
+    const w = 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples));
+    const headVal = Math.round(out.readInt16LE(i * 2) * w);
+    out.writeInt16LE(Math.max(-32767, Math.min(32767, headVal)), i * 2);
+    const tailIdx = sampleCount - 1 - i;
+    const tailVal = Math.round(out.readInt16LE(tailIdx * 2) * w);
+    out.writeInt16LE(Math.max(-32767, Math.min(32767, tailVal)), tailIdx * 2);
+  }
+  return out;
 }
 
 function extractWavPcm(wavBuf: Buffer): { pcm: Buffer; sampleRate: number } {
@@ -165,12 +237,68 @@ const HINGLISH_PHONETIC_FALLBACK: Array<[RegExp, string]> = [
   [/\bCA\b/g, 'सी-ए'],
   [/\bMRP\b/g, 'एम-आर-पी'],
   [/\bWhatsApp\b/gi, 'व्हाट्सऐप'],
+  [/\bpadhaaro\b/gi, 'पधारो'],
+  [/\bjugaad\b/gi, 'जुगाड़'],
+  [/\bchakkar\b/gi, 'चक्कर'],
+  [/\bpaisa\b/gi, 'पैसा'],
+  [/\bpaiso\b/gi, 'पैसो'],
+  [/\brupaye\b/gi, 'रुपये'],
+  [/\bbataau\b/gi, 'बताऊँ'],
+  [/\btharo\b/gi, 'थारो'],
+  [/\bdost\b/gi, 'दोस्त'],
+  [/\btamasha\b/gi, 'तमाशा'],
+  [/\bbill\b/gi, 'बिल'],
+  [/\bdiscount\b/gi, 'डिस्काउंट'],
+  [/\binterest\b/gi, 'इंटरेस्ट'],
   [/\b63,?500\b/g, 'तिरेसठ हज़ार पाँच सौ'],
   [/\b60,?000\b/g, 'साठ हज़ार'],
   [/\b56,?000\b/g, 'छप्पन हज़ार'],
   [/\b50,?000\b/g, 'पचास हज़ार'],
-  [/\b18%/g, 'अठारह प्रतिशत'],
-  [/\b0%/g, 'ज़ीरो प्रतिशत'],
+  [/\bScout\s*OP\b/gi, 'स्काउट ओपी'],
+  [/\bLove\s*Gill\b/gi, 'लवगिल'],
+  [/\bdelulu\b/gi, 'डेलूलू'],
+  [/\bsituationship\b/gi, 'सिचुएशनशिप'],
+  [/\bred\s+flag\b/gi, 'रेड फ्लैग'],
+  [/\bgreen\s+flag\b/gi, 'ग्रीन फ्लैग'],
+  [/\baura\b/gi, 'ऑरा'],
+  [/\bghost\b/gi, 'घोस्ट'],
+  [/\bpookie\b/gi, 'पूकी'],
+  [/\bkalesh\b/gi, 'कलेश'],
+  [/\bno\s+cap\b/gi, 'नो कैप'],
+  [/\bInsta\b/gi, 'इंस्टा'],
+  [/\bcooked\b/gi, 'कुक्ड'],
+  [/\b18%/g, 'अठारह परसेंट'],
+  [/\b0%/g, 'ज़ीरो परसेंट'],
+  [/\bzero\b/gi, 'ज़ीरो'],
+  [/\bcash\b/gi, 'कैश'],
+  [/\bphone\b/gi, 'फोन'],
+  [/\bbank\b/gi, 'बैंक'],
+  [/\bfee\b/gi, 'फीस'],
+  [/\bprocessing\b/gi, 'प्रोसेसिंग'],
+  [/\binfluencer\b/gi, 'इन्फ्लुएंसर'],
+  [/\bfinance\b/gi, 'फाइनेंस'],
+  [/\bcomment(s)?\b/gi, 'कमेंट्स'],
+  [/\breels?\b/gi, 'रील'],
+  [/\bpatch[\s-]?up\b/gi, 'पैच-अप'],
+  [/\baesthetic\b/gi, 'एस्थेटिक'],
+  [/\btea\s+spill\b/gi, 'टी स्पिल'],
+  [/\breal\s+talk\b/gi, 'रियल टॉक'],
+  [/\bmain[\s-]character\b/gi, 'मेन कैरेक्टर'],
+  [/\benergy\b/gi, 'एनर्जी'],
+  [/\bsixty\s+thousand\b/gi, 'साठ हज़ार'],
+  [/\bfour\s+thousand\b/gi, 'चार हज़ार'],
+  [/\bten\s+thousand\b/gi, 'दस हज़ार'],
+  [/\bminus\b/gi, 'माइनस'],
+  [/\btotally\b/gi, 'टोटली'],
+  [/\bbro\b/gi, 'ब्रो'],
+  [/\bfollow\b/gi, 'फॉलो'],
+  [/\binformation\b/gi, 'इंफॉर्मेशन'],
+  [/\bfor\s+more\s+such\b/gi, 'फॉर मोर सच'],
+  [/\bBunty\s+Babli\s+ki\s+Kaksha\b/gi, 'बंटी बबली की कक्षा'],
+  [/\bBantu\s+Bhaiyaa\b/gi, 'बंटू भैया'],
+  [/\bBabli\s+Bhabi\b/gi, 'बबली भाभी'],
+  [/\bAmbani\b/gi, 'अंबानी'],
+  [/\bJaipur\b/gi, 'जयपुर'],
 ];
 
 function normalizeRomanHinglishFallback(text: string): string {
@@ -179,6 +307,64 @@ function normalizeRomanHinglishFallback(text: string): string {
     out = out.replace(pattern, replacement);
   }
   return out;
+}
+
+const TTS_CACHE_DIR = path.resolve(__dirname, '.cache', 'tts');
+const ttsMemoryCache = new Map<string, Buffer>();
+const phoneticMemoryCache = new Map<string, string>();
+let heliumPhoneticCooldownUntil = 0;
+let liteTtsCooldownUntil = 0;
+let flashTtsCooldownUntil = 0;
+
+function ensureTtsCacheDir(): void {
+  try {
+    if (!fs.existsSync(TTS_CACHE_DIR)) {
+      fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
+    }
+  } catch {
+    // Non-fatal if cache dir cannot be created
+  }
+}
+
+function getTtsCacheKey(payload: Record<string, string>): string {
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function readCachedTtsWav(cacheKey: string): Buffer | null {
+  const mem = ttsMemoryCache.get(cacheKey);
+  if (mem) return mem;
+  try {
+    const filePath = path.join(TTS_CACHE_DIR, `${cacheKey}.wav`);
+    if (fs.existsSync(filePath)) {
+      const buf = fs.readFileSync(filePath);
+      if (buf.length > 44) {
+        if (ttsMemoryCache.size > 80) {
+          const oldest = ttsMemoryCache.keys().next().value;
+          if (oldest) ttsMemoryCache.delete(oldest);
+        }
+        ttsMemoryCache.set(cacheKey, buf);
+        return buf;
+      }
+    }
+  } catch {
+    // Ignore disk read error
+  }
+  return null;
+}
+
+function writeCachedTtsWav(cacheKey: string, wavBuf: Buffer): void {
+  if (wavBuf.length <= 44) return;
+  if (ttsMemoryCache.size > 80) {
+    const oldest = ttsMemoryCache.keys().next().value;
+    if (oldest) ttsMemoryCache.delete(oldest);
+  }
+  ttsMemoryCache.set(cacheKey, wavBuf);
+  try {
+    ensureTtsCacheDir();
+    fs.writeFileSync(path.join(TTS_CACHE_DIR, `${cacheKey}.wav`), wavBuf);
+  } catch {
+    // Ignore disk write error
+  }
 }
 
 /**
@@ -194,21 +380,30 @@ async function prepareSpokenIndianText(rawText: string, speakerLabel: string, ke
   if (devanagariChars > input.length * 0.45) {
     return input;
   }
+  const cacheKey = `${speakerLabel}|${keepTags ? '1' : '0'}|${input}`;
+  const cached = phoneticMemoryCache.get(cacheKey);
+  if (cached) return cached;
+
+  // Circuit-breaker: if gemini-helium is rate-limited/exhausted, fall back INSTANTLY (0ms)!
+  if (heliumPhoneticCooldownUntil > Date.now()) {
+    return normalizeRomanHinglishFallback(input);
+  }
+
   try {
     const tagInstruction = keepTags
       ? 'Keep vocal burst tags like <laugh>, <gasp>, <sigh>, <breath> in their exact positions.'
       : 'Remove any angle-bracket tags like <laugh>, <gasp>, <sigh>, <breath>.';
-    const resp = await ai.interactions.create({
+    const llmPromise = ai.interactions.create({
       model: 'gemini-helium',
       system_instruction: [
-        'You are an Indian village comedy script phoneticizer for Hindi/Marwadi TTS.',
-        'Convert the given Roman Hinglish/Marwadi line into crystal-clear spoken Devanagari script for fluent, authentic native Indian pronunciation.',
+        'You are an expert Rajasthani / North-Indian village comedy dialogue phoneticizer for native Indian TTS.',
+        'Convert the given Roman Hinglish/Marwadi line into vivid, super-natural Devanagari script so a TTS voice actor speaks it with unmistakable typical Indian village fluency and zero robotic English flatness.',
         'RULES:',
-        '- Preserve EVERY single word, joke, number, and meaning exactly — do NOT translate, summarize, shorten, or add jokes.',
-        '- Write Hindi/Marwadi words in accurate Devanagari (e.g., mharo -> म्हारो, bhabi -> भाभी, ryau -> रह्यो, bis -> बीस, chuna -> चूना, beizzati -> बेइज़्ज़ती, phokat -> फोकट, bhandara -> भंडारा, jhol -> झोल).',
-        '- Spell out English loanwords and acronyms phonetically in Devanagari so they sound naturally Indian (e.g., Zero -> ज़ीरो, Interest -> इंटरेस्ट, Phone -> फोन, EMI -> ई-एम-आई, GST -> जी-एस-टी, CA -> सी-ए, WhatsApp -> व्हाट्सऐप, University -> यूनिवर्सिटी, Discount -> डिस्काउंट, Processing fee -> प्रोसेसिंग फी, Buffet -> बुफे, Cash -> कैश).',
+        '- Preserve EVERY single word, joke, number, and meaning exactly — do NOT translate, summarize, shorten, or add extra words.',
+        '- Render Hindi/Marwadi words with authentic rustic North-Indian / Rajasthani spelling & cadence (e.g., bhaisaab -> भईसाब, mharo -> म्हारो, bhabi -> भाभी, ryau -> रह्यो, bis -> बीस, chuna -> चूना, beizzati -> बेइज़्ज़ती, phokat -> फोकट, bhandara -> भंडारा, jhol -> झोल, padhaaro sa -> पधारो सा, hatt re -> हट रे).',
+        '- Transliterate ALL English loanwords, acronyms, Instagram slang, and creator names into exact Devanagari so the actor pronounces them in genuine small-town Indian style (e.g., Zero -> ज़ीरो, Interest -> इंटरेस्ट, Phone -> फोन, EMI -> ई-एम-आई, GST -> जी-एस-टी, CA -> सी-ए, WhatsApp -> व्हाट्सऐप, Insta -> इंस्टा, Scout OP -> स्काउट ओपी, LoveGill -> लवगिल, delulu -> डेलूलू, situationship -> सिचुएशनशिप, red flag -> रेड फ्लैग, green flag -> ग्रीन फ्लैग, aura -> ऑरा, pookie -> पूकी, ghost -> घोस्ट, cooked -> कुक्ड, no cap -> नो कैप, kalesh -> कलेश, tea spill -> टी स्पिल, Discount -> डिस्काउंट, Processing fee -> प्रोसेसिंग फी, Cash -> कैश).',
         '- Write numerals out in natural spoken Hindi words (e.g., 63,500 -> तिरेसठ हज़ार पाँच सौ, 18% -> अठारह परसेंट, 60,000 -> साठ हज़ार).',
-        '- Use natural human rhythm punctuation (commas, ..., !, —) for comedic timing and pauses.',
+        '- Insert natural, fluent Indian acting punctuation (commas only for real breathing pauses, `...` for comedic suspense holds, `?!` for shocked disbelief) — keep phrases connected and conversational, NEVER choppy word-by-word breaks.',
         `- ${tagInstruction}`,
         '- Output ONLY the converted Devanagari line. No quotes, no explanations.',
       ].join('\n'),
@@ -218,18 +413,40 @@ async function prepareSpokenIndianText(rawText: string, speakerLabel: string, ke
       },
       store: false,
     });
+    // Race with a crisp 4.5s timeout so SDK 429 retry-backoff can NEVER stall voice generation!
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timerId = setTimeout(() => reject(new Error('PHONETIC_TIMEOUT')), 4500);
+    });
+    let resp;
+    try {
+      resp = await Promise.race([llmPromise, timeoutPromise]);
+    } finally {
+      if (timerId) clearTimeout(timerId);
+    }
     const out = resp.output_text?.trim().replace(/^["'`]+|["'`]+$/g, '');
     if (out && out.length >= Math.max(4, input.length * 0.25)) {
+      if (phoneticMemoryCache.size > 300) {
+        const oldest = phoneticMemoryCache.keys().next().value;
+        if (oldest) phoneticMemoryCache.delete(oldest);
+      }
+      phoneticMemoryCache.set(cacheKey, out);
       return out;
     }
   } catch (err) {
-    console.warn('[tts-phoneticize fallback]', err instanceof Error ? err.message : err);
+    const msg = err instanceof Error ? err.message : String(err);
+    const isDaily = /per day|20 requests|retry in\s+\d+h/i.test(msg);
+    if (isRateLimitError(err) || msg === 'PHONETIC_TIMEOUT') {
+      // Cool down gemini-helium immediately so subsequent scenes finish in seconds!
+      heliumPhoneticCooldownUntil = Date.now() + (isDaily ? 60 * 60_000 : 10 * 60_000);
+    }
+    console.warn('[tts-phoneticize fallback]', msg);
   }
   return normalizeRomanHinglishFallback(input);
 }
 
 const VILLAGE_ANTI_AI_RULES =
-  'CRITICAL ACTING RULE: Do NOT sound like an AI, robot, narrator, newsreader, podcast host, or polished studio announcer. Sound 100% like a real, funny, typical Indian village local performing live street comedy — with earthy rustic warmth, natural micro-breaths, playful imperfect timing, organic pitch rises and drops, and crystal-clear fluent Hindi/Marwadi pronunciation of every word and syllable.';
+  'ULTRA-INDIAN ACTING MANDATE: Perform like a legendary Rajasthani Katputli Bhat puppeteer & village nukkad-natak comedian recording LIVE in a bustling Jaipur mohalla — ZERO AI flatness, ZERO Western accent, ZERO newsreader tone! Deliver phrases just a little BRISK, lively, and super FLUENT with crisp comedic timing: tight snappy pauses on "..." and "!" beats so jokes land punchily without dragging, breathe naturally between sentences, nail crisp retroflex ट/ड/ण/ड़/ढ़ consonants, playful rising Hindi question melodies, sudden whispered gossip drops exploding into booming punchlines, genuine throat-chuckles, and lovable rustic warmth even on English loanwords.';
 
 async function generateSingleLiteVoice(
   text: string,
@@ -239,6 +456,7 @@ async function generateSingleLiteVoice(
 ): Promise<Buffer> {
   const { cleanText, cue } = stripVocalTagsForLite(text);
   const spokenText = await prepareSpokenIndianText(cleanText, speakerLabel, false);
+  const arcCue = buildLineEmotionalArc(text);
   const interaction = await audioAi.interactions.create({
     model: 'gemini-3.8-flash-lite-tts',
     input: [
@@ -248,7 +466,7 @@ async function generateSingleLiteVoice(
         annotations: [
           {
             type: 'speech_metadata',
-            style: `${style}${cue} ${VILLAGE_ANTI_AI_RULES}`.trim(),
+            style: `${style}${cue}${arcCue} ${VILLAGE_ANTI_AI_RULES}`.trim(),
           },
         ],
       },
@@ -261,6 +479,51 @@ async function generateSingleLiteVoice(
           voice,
         },
       ],
+    },
+    store: false,
+  });
+  const data = interaction.output_audio?.data;
+  if (!data) {
+    throw new Error('Gemini TTS returned no audio data. Please try again.');
+  }
+  return Buffer.from(data, 'base64');
+}
+
+async function generateSingleFlashTtsVoice(
+  text: string,
+  isBabli: boolean,
+  bantuVoice: string,
+  babliVoice: string,
+  style: string,
+): Promise<Buffer> {
+  const speakerShort = isBabli ? 'Babli' : 'Bantu';
+  const speakerLabel = isBabli ? 'Babli Bhabi' : 'Bantu Bhaiyaa';
+  const spokenText = await prepareSpokenIndianText(text, speakerLabel, true);
+  const arcCue = buildLineEmotionalArc(text);
+  const interaction = await audioAi.interactions.create({
+    model: 'gemini-3.8-flash-tts',
+    input: [
+      {
+        type: 'text',
+        text: `${speakerShort}: ${spokenText}`,
+        annotations: [
+          {
+            type: 'speech_metadata',
+            speaker: speakerShort,
+            style: `${style}${arcCue} ${VILLAGE_ANTI_AI_RULES}`.trim(),
+          },
+        ],
+      },
+    ],
+    response_format: { type: 'audio' },
+    generation_config: {
+      speech_config: {
+        // Always include both speakers so multi_speaker_voice_config satisfies >= 2 speakers constraint
+        speakers: [
+          { speaker: 'Bantu', voice: bantuVoice },
+          { speaker: 'Babli', voice: babliVoice },
+        ],
+      },
     },
     store: false,
   });
@@ -289,6 +552,7 @@ const VALID_EXPRESSIONS = [
 const VALID_ACTIONS = [
   'bounce_talk',
   'pop_in',
+  'wave_greet',
   'scratch_head',
   'victory_dance',
   'shock_jump',
@@ -411,7 +675,7 @@ const reelResponseSchema = {
           },
           voiceStyle: {
             type: 'string',
-            description: 'Specific comedic voice acting direction for this line.',
+            description: 'Detailed theatrical Indian acting direction describing the emotional arc (e.g., booming chest-thump brag into dramatic pause and cracked-voice panic, or rapid teasing roast with bubbly giggle).',
           },
           expression: { type: 'string', enum: VALID_EXPRESSIONS },
           reactionExpression: { type: 'string', enum: VALID_EXPRESSIONS },
@@ -512,20 +776,25 @@ app.post('/api/generate-reel', async (req, res) => {
       'Your two permanent hero characters are Rajasthani wooden Katputli puppets:',
       '1. Bantu Bhaiyaa (male): Overconfident, shamelessly dramatic, hilarious Jaipur Marwadi uncle in a red-gold bandhani turban, glasses, peacock waistcoat, moustache, goofy gap teeth. He ALWAYS brags like he outsmarted Ambani or Einstein, pulls out wild desi jugaad logic, gets brutally exposed, and panics comically.',
       '2. Babli Bhabi (female): Razor-sharp, fearless, savage-roasting typical Indian bhabi in a hot-pink mirror-work lehenga with sunglasses on her head, jhumkas, and swirl cheeks. She destroys Bantu with lightning-fast desi comebacks, hilarious metaphors (shaadi buffet, maama ji ka sasural, mohalla WhatsApp group, chai-tapri calculator, padosan aunty, WhatsApp university), and drops the real mind-blowing educational truth!',
-      'COMEDY & ROASTING MANDATE (CRITICAL):',
-      '- Make EVERY single line genuinely laugh-out-loud funny — zero boring textbook narration! Set up a ridiculous Bantu boast, then hit him with a savage Babli roast, a funny self-realization panic, and a killer callback punchline in the finale.',
-      '- Give comicStamp savage 1-word punch energy (ROASTED!, CHUNA!, BURN!!, GENIUS?!, POPAT!, SCAM!, HAHA!).',
-      '- Use crisp, playful, family-safe Indian household roasting (teasing ego, bad math, jugaad pride — never abusive or vulgar).',
+      'COMEDY & ROASTING MANDATE (CRITICAL — AIM FOR 2-3 MILLION VIEWS VIRALITY):',
+      '- FIRST 2 SECONDS SCROLL-STOPPER HOOK: Scene 1 MUST open with an outrageous, hilarious, curiosity-sparking boast or myth + immediate visual contrast so viewers stop scrolling instantly!',
+      '- COMEDY ESCALATION ARC: Build an irresistible 5-beat rhythm across the reel: (1) absurd overconfident Bantu flex -> (2) savage Babli comparison roast using desi household analogies -> (3) Bantu crooked-specs sweat panic beat -> (4) big jaw-dropping visual diagram truth bomb -> (5) callback punchline finale where Bantu tries one more shameless jugaad and gets roasted together!',
+      '- Make EVERY single line genuinely laugh-out-loud funny — zero boring textbook narration! Mix classic Indian household humor (shaadi buffet, maama ji ka sasural, mohalla WhatsApp group, chai-tapri calculator, padosan aunty, WhatsApp university) WITH viral modern Indian Instagram slang and playful pop-culture hooks.',
+      '- TRENDING SLANG & INSTA POP-CULTURE HOOKS (CRITICAL FOR RETENTION): Naturally sprinkle 1-2 crisp Indian Reel slang words per scene (`delulu`, `red flag`, `green flag`, `situationship`, `ghost kar diya`, `aura minus`, `cooked`, `pookie`, `no cap`, `main-character energy`, `tea spill`, `kalesh`, `real talk`, `bro`, `POV`) AND include at least one lighthearted, playful, family-safe analogy referencing trending Indian Instagram relationship/creator buzz (for example: comparing a sneaky myth or blind trust to fans waiting on *Scout OP aur LoveGill* patch-up/relationship reels, trending Insta couple *kalesh*, aesthetic-vs-reality relationship reels, or classic breakup/patch-up drama). Keep all celebrity/creator nods strictly playful, respectful, non-defamatory, and tied directly to the educational joke!',
+      '- Give comicStamp savage 1-word/2-word viral punch energy (DELULU!, RED FLAG!, COOKED!, AURA -10K, NO CAP!, ROASTED!, CHUNA!, POPAT!, TEA!).',
+      '- Use crisp, playful, family-safe Indian household & Gen-Z roasting (teasing ego, bad math, jugaad pride — never abusive, vulgar, or defamatory).',
       'Structure rules (OMEGA vertical Reel):',
-      '- Scene 1 (MANDATORY SWAG ENTRY): MUST be `speaker: "bantu"`, `action: "slide_in"`, `energy: "normal"`. Bantu enters on a Rajasthani dholak beat, introduces himself in hilarious Marwadi swag (e.g., "Padhaaro sa! Naam hai Bantu Bhaiyaa — Jaipur ka asli dimaag..."), AND hooks the viewer straight into the topic!',
-      '- Scene 2 (MANDATORY SWAG ENTRY): MUST be `speaker: "babli"`, `action: "slide_in"`, `energy: "normal"`. Babli enters on a sparkling Rajasthani ghungroo beat, introduces herself in sassy bhabi swag (e.g., "Hatt re hero! Main hoon Babli Bhabi — chai-tapri ki CA..."), AND immediately roasts Bantu\'s claim!',
-      '- Prefer single-speaker scenes (`bantu` or `babli`) for explanations so the opposite half of the screen showcases the big infographic illustration clearly! Save `speaker: "both"` for the funny finale!',
+      '- Scene 1 (MANDATORY SWAG ENTRY): MUST be `speaker: "bantu"`, `action: "slide_in"`, `energy: "normal"`. Bantu enters on a Rajasthani dholak beat waving cheerfully, introduces himself in hilarious Marwadi swag (e.g., "Padhaaro sa! Naam hai Bantu Bhaiyaa — Jaipur ka asli dimaag..."), AND drops the scroll-stopper viral hook!',
+      '- Scene 2 (MANDATORY SWAG ENTRY): MUST be `speaker: "babli"`, `action: "slide_in"`, `energy: "normal"`. Babli enters on a sparkling Rajasthani ghungroo beat with a joyful wave, introduces herself in sassy bhabi swag (e.g., "Hatt re hero! Main hoon Babli Bhabi — chai-tapri ki CA..."), AND immediately roasts Bantu\'s claim!',
+      '- Prefer single-speaker scenes (`bantu` or `babli`) for explanations so the opposite half of the screen showcases the big infographic illustration clearly! Save `speaker: "both"` for the funny callback finale, and use `wave_greet` or `pop_in` for enthusiastic welcoming beats!',
       '- Every scene MUST have a distinct cameraShot, high-contrast action, vivid expression + reactionExpression that STRICTLY matches the emotion of that exact spoken line, matching painted backdrop, and punchy SFX sting.',
       '- Visual teaching (CRITICAL): Every scene MUST include a rich `infographic` object to explain the concept visually! Alternate layouts across scenes between `comparison`, `stat_bars` (with `numericValue`), `formula` (3-4 pill equation breakdown), `steps` (3-4 step visual flowchart), and `diagram` (pick the closest `diagramTheme`!). Use `card` sparingly.',
       '- Factual integrity: Every educational fact, formula, or number MUST be accurate. Label analogies clearly as fun analogies.',
-      '- Use natural TTS vocal bursts sparingly inside dialogue (`<laugh>`, `<gasp>`, `<sigh>`, `<breath>`), NEVER inside captionText.',
+      '- Use expressive TTS vocal bursts inside dialogue (`<laugh>`, `<gasp>`, `<sigh>`, `<breath>`) and comedic ellipses (`...`, `?!`) for authentic Indian acting pauses and reactions — NEVER include tags inside captionText.',
+      '- FLUENT CONVERSATION & COORDINATION: Write natural, flowing, rhythmically balanced Hindi-English sentences (like real friends roasting at a Jaipur chai stall — NEVER robotic fragments). For `both` scenes, make Bantu set up a funny line ending with a beat pause (`...` or `?`) and have Babli immediately fire a razor-sharp callback roast!',
       '- CRITICAL CAPTION MATCH: `captionText` MUST match `dialogue` word-for-word (only removing `<tags>` and `Bantu:`/`Babli:` prefixes). Never paraphrase, summarize, or drop words!',
-      '- CRITICAL ENERGY CONTRAST: Characters must act like real, expressive people — NOT hyper maniacs in every scene! Use `calm` for questions/whispers/math checks, `normal` for intros/banter/explanations, and save `hyper` ONLY for shock punchlines, big laughs, and finale dances.',
+      '- MANDATORY OUTRO SIGN-OFF: The VERY LAST scene MUST end with a cheerful, warm closing line like: "For more such information, follow Bunty Babli ki Kaksha!" (and include the exact matching words in `captionText`).',
+      '- CRITICAL ENERGY CONTRAST: Give every scene genuine theatrical rhythm — use `calm` for sneaky whispers, `normal` for expressive swag banter & punchy teaching, and `hyper` for shocks, savage roasts, huge laughs, and finale dances!',
       languageGuidance,
     ].join('\n');
 
@@ -578,6 +847,18 @@ app.post('/api/generate-reel', async (req, res) => {
           if (sc.energy === 'hyper') sc.energy = 'normal';
         }
       }
+      // Guarantee mandatory Bunty Babli ki Kaksha outro line at the end of EVERY video!
+      const last = parsed.scenes[parsed.scenes.length - 1];
+      if (last && typeof last.dialogue === 'string') {
+        if (!/bunty\s+babli\s+ki\s+kaksha/i.test(last.dialogue)) {
+          const outroSpoken = 'For more such information, follow Bunty Babli ki Kaksha!';
+          last.dialogue = `${last.dialogue.trim()} ${outroSpoken}`;
+          if (typeof last.captionText === 'string' && !/bunty\s+babli\s+ki\s+kaksha/i.test(last.captionText)) {
+            last.captionText = `${last.captionText.trim()} ${outroSpoken}`;
+          }
+          last.durationSec = Math.max(Number(last.durationSec) || 7.0, 8.8);
+        }
+      }
     }
     res.json({ reel: parsed });
   } catch (err) {
@@ -603,6 +884,29 @@ app.post('/api/generate-voice', async (req, res) => {
       return;
     }
 
+    const cacheKey = getTtsCacheKey({
+      v: 'v8_insta_slang_trends',
+      speaker,
+      text,
+      style,
+      bantuVoice: bantuVoiceName,
+      babliVoice: babliVoiceName,
+      bantuStyle,
+      babliStyle,
+    });
+    const cachedWav = readCachedTtsWav(cacheKey);
+    if (cachedWav) {
+      res.json({
+        audioBase64: cachedWav.toString('base64'),
+        mimeType: 'audio/wav',
+        sampleRate: 24000,
+        modelUsed: 'cache',
+        usedFallback: false,
+        cached: true,
+      });
+      return;
+    }
+
     const isBoth = speaker === 'both';
     const parsedParts: Array<{ name: 'Bantu Bhaiyaa' | 'Babli Bhabi'; line: string }> = [];
     if (isBoth) {
@@ -622,55 +926,12 @@ app.post('/api/generate-voice', async (req, res) => {
     let usedFallback = false;
 
     const DEFAULT_VILLAGE_BANTU =
-      'Authentic, hilarious typical Indian village Rajasthani Marwadi chacha/tau talking over kulhad chai at a village chaupal. Earthy rustic warmth, funny slightly nasal countryside twang, bouncy singsong rhythm, theatrical pauses, cheeky throat chuckles, overconfident swagger that cracks into a panicky squeak when roasted.';
+      'Peak-comedy Jaipur Marwadi village tau/bhaiyaa gossiping noisily over steaming kulhad chai! Overflowing with theatrical emotion: thick rustic desi twang, bouncy Rajasthani folk singsong melody, proud hero chest-thump bravado that suddenly cracks into hilarious squeaky wide-eyed panic when exposed by bhabi!';
     const DEFAULT_VILLAGE_BABLI =
-      'Authentic, super funny typical Indian village desi bhabi talking loudly across the courtyard wall. Lively earthy warmth, sharp fast-talking household sass, big playful pitch swings, dramatic gasps, spontaneous village giggles, witty theatrical taunts.';
+      'Peak-comedy firecracker Indian village mohalla bhabi roasting across the haveli courtyard! Electrifying desi personality: bright earthy voice, rapid-fire neighborhood wit, mock-innocent eyebrow raises, dramatic eye-roll sighs, razor-sharp upward pitch snaps, and infectious courtyard cackles!';
 
     if (isBoth && uniqueSpeakers.size >= 2) {
-      try {
-        const phoneticParts = await Promise.all(
-          parsedParts.map(async (p) => ({
-            ...p,
-            spokenLine: await prepareSpokenIndianText(p.line, p.name, true),
-          })),
-        );
-        const interaction = await audioAi.interactions.create({
-          model: 'gemini-3.8-flash-tts',
-          input: phoneticParts.map((p) => ({
-            type: 'text',
-            text: `${p.name === 'Bantu Bhaiyaa' ? 'Bantu' : 'Babli'}: ${p.spokenLine}`,
-            annotations: [
-              {
-                type: 'speech_metadata',
-                speaker: p.name === 'Bantu Bhaiyaa' ? 'Bantu' : 'Babli',
-                style:
-                  p.name === 'Bantu Bhaiyaa'
-                    ? `${bantuStyle || DEFAULT_VILLAGE_BANTU} Line mood: ${style || 'funny village banter'}. ${VILLAGE_ANTI_AI_RULES}`
-                    : `${babliStyle || DEFAULT_VILLAGE_BABLI} Line mood: ${style || 'sassy funny village roast'}. ${VILLAGE_ANTI_AI_RULES}`,
-              },
-            ],
-          })),
-          response_format: { type: 'audio' },
-          generation_config: {
-            speech_config: {
-              speakers: [
-                { speaker: 'Bantu', voice: bantuVoiceName },
-                { speaker: 'Babli', voice: babliVoiceName },
-              ],
-            },
-          },
-          store: false,
-        });
-        const audio = interaction.output_audio;
-        if (!audio?.data) {
-          throw new Error('Gemini TTS returned no audio data. Please try again.');
-        }
-        audioBase64 = audio.data;
-        mimeType = audio.mime_type || 'audio/wav';
-        modelUsed = 'gemini-3.8-flash-tts';
-      } catch (multiErr) {
-        if (!isRateLimitError(multiErr)) throw multiErr;
-        console.warn('[generate-voice] gemini-3.8-flash-tts rate-limited; stitching parts via gemini-3.8-flash-lite-tts');
+      const stitchWithLite = async () => {
         usedFallback = true;
         modelUsed = 'gemini-3.8-flash-lite-tts';
         const pcmSegments: Buffer[] = [];
@@ -681,18 +942,81 @@ app.post('/api/generate-voice', async (req, res) => {
           const partStyle = isBabli
             ? `${babliStyle || DEFAULT_VILLAGE_BABLI} Line mood: ${style || 'sassy funny village roast'}.`
             : `${bantuStyle || DEFAULT_VILLAGE_BANTU} Line mood: ${style || 'funny village banter'}.`;
-          const partWav = await generateSingleLiteVoice(p.line, voice, partStyle, p.name);
-          const extracted = extractWavPcm(partWav);
-          sampleRate = extracted.sampleRate;
-          if (pcmSegments.length > 0) {
-            // Brief natural beat (160ms) between alternating puppet speakers.
-            pcmSegments.push(Buffer.alloc(Math.round(sampleRate * 0.16) * 2));
+          try {
+            const partWav = await generateSingleLiteVoice(p.line, voice, partStyle, p.name);
+            const extracted = extractWavPcm(partWav);
+            sampleRate = extracted.sampleRate;
+            if (pcmSegments.length > 0) {
+              // Snappy comedic turn-taking pause: crisp 160ms cut-in for Babli roasts, 250ms breath for Bantu replies
+              const gapSec = isBabli ? 0.16 : 0.25;
+              pcmSegments.push(Buffer.alloc(Math.round(sampleRate * gapSec) * 2));
+            }
+            pcmSegments.push(fadePcmEdges(normalizePcmLoudness(extracted.pcm), sampleRate, 14));
+          } catch (partErr) {
+            if (isRateLimitError(partErr)) {
+              liteTtsCooldownUntil = Date.now() + 60_000;
+            }
+            throw partErr;
           }
-          pcmSegments.push(extracted.pcm);
         }
+        // Clean brisk room-tail pause before scene change
+        pcmSegments.push(Buffer.alloc(Math.round(sampleRate * 0.16) * 2));
         const combinedWav = wrapPcmAsWav(Buffer.concat(pcmSegments), sampleRate);
         audioBase64 = combinedWav.toString('base64');
         mimeType = 'audio/wav';
+      };
+
+      if (flashTtsCooldownUntil > Date.now() && liteTtsCooldownUntil <= Date.now()) {
+        await stitchWithLite();
+      } else {
+        try {
+          const phoneticParts = await Promise.all(
+            parsedParts.map(async (p) => ({
+              ...p,
+              spokenLine: await prepareSpokenIndianText(p.line, p.name, true),
+            })),
+          );
+          const interaction = await audioAi.interactions.create({
+            model: 'gemini-3.8-flash-tts',
+            input: phoneticParts.map((p) => ({
+              type: 'text',
+              text: `${p.name === 'Bantu Bhaiyaa' ? 'Bantu' : 'Babli'}: ${p.spokenLine}`,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  speaker: p.name === 'Bantu Bhaiyaa' ? 'Bantu' : 'Babli',
+                  style:
+                    p.name === 'Bantu Bhaiyaa'
+                      ? `${bantuStyle || DEFAULT_VILLAGE_BANTU} Line mood: ${style || 'funny village banter'}. ${VILLAGE_ANTI_AI_RULES}`
+                      : `${babliStyle || DEFAULT_VILLAGE_BABLI} Line mood: ${style || 'sassy funny village roast'}. ${VILLAGE_ANTI_AI_RULES}`,
+                },
+              ],
+            })),
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: {
+                speakers: [
+                  { speaker: 'Bantu', voice: bantuVoiceName },
+                  { speaker: 'Babli', voice: babliVoiceName },
+                ],
+              },
+            },
+            store: false,
+          });
+          const audio = interaction.output_audio;
+          if (!audio?.data) {
+            throw new Error('Gemini TTS returned no audio data. Please try again.');
+          }
+          audioBase64 = audio.data;
+          mimeType = audio.mime_type || 'audio/wav';
+          modelUsed = 'gemini-3.8-flash-tts';
+        } catch (multiErr) {
+          if (!isRateLimitError(multiErr)) throw multiErr;
+          flashTtsCooldownUntil = Date.now() + 60_000;
+          if (liteTtsCooldownUntil > Date.now()) throw multiErr;
+          console.warn('[generate-voice] gemini-3.8-flash-tts rate-limited; stitching parts via gemini-3.8-flash-lite-tts');
+          await stitchWithLite();
+        }
       }
     } else {
       const singleLine = parsedParts.length === 1 ? parsedParts[0].line : text;
@@ -706,17 +1030,61 @@ app.post('/api/generate-voice', async (req, res) => {
         : bantuStyle || DEFAULT_VILLAGE_BANTU;
       const combinedStyle = style ? `${basePersona} Line delivery: ${style}.` : basePersona;
 
-      // Single-speaker uses high-throughput gemini-3.8-flash-lite-tts with hi-IN + Devanagari phonetics.
-      const wavBuf = await generateSingleLiteVoice(
-        singleLine,
-        chosenVoice,
-        combinedStyle,
-        isBabli ? 'Babli Bhabi' : 'Bantu Bhaiyaa',
-      );
+      let wavBuf: Buffer;
+      if (liteTtsCooldownUntil > Date.now() && flashTtsCooldownUntil <= Date.now()) {
+        usedFallback = true;
+        modelUsed = 'gemini-3.8-flash-tts';
+        try {
+          wavBuf = await generateSingleFlashTtsVoice(
+            singleLine,
+            isBabli,
+            bantuVoiceName,
+            babliVoiceName,
+            combinedStyle,
+          );
+        } catch (flashErr) {
+          if (isRateLimitError(flashErr)) {
+            flashTtsCooldownUntil = Date.now() + 60_000;
+          }
+          throw flashErr;
+        }
+      } else {
+        try {
+          wavBuf = await generateSingleLiteVoice(
+            singleLine,
+            chosenVoice,
+            combinedStyle,
+            isBabli ? 'Babli Bhabi' : 'Bantu Bhaiyaa',
+          );
+          modelUsed = 'gemini-3.8-flash-lite-tts';
+        } catch (liteErr) {
+          if (!isRateLimitError(liteErr)) throw liteErr;
+          liteTtsCooldownUntil = Date.now() + 60_000;
+          if (flashTtsCooldownUntil > Date.now()) throw liteErr;
+          console.warn('[generate-voice] gemini-3.8-flash-lite-tts rate-limited; falling back to gemini-3.8-flash-tts');
+          usedFallback = true;
+          modelUsed = 'gemini-3.8-flash-tts';
+          try {
+            wavBuf = await generateSingleFlashTtsVoice(
+              singleLine,
+              isBabli,
+              bantuVoiceName,
+              babliVoiceName,
+              combinedStyle,
+            );
+          } catch (flashErr) {
+            if (isRateLimitError(flashErr)) {
+              flashTtsCooldownUntil = Date.now() + 60_000;
+            }
+            throw flashErr;
+          }
+        }
+      }
       audioBase64 = wavBuf.toString('base64');
       mimeType = 'audio/wav';
-      modelUsed = 'gemini-3.8-flash-lite-tts';
     }
+
+    writeCachedTtsWav(cacheKey, Buffer.from(audioBase64, 'base64'));
 
     res.json({
       audioBase64,
@@ -724,6 +1092,7 @@ app.post('/api/generate-voice', async (req, res) => {
       sampleRate: 24000,
       modelUsed,
       usedFallback,
+      cached: false,
     });
   } catch (err) {
     console.error('[generate-voice error]', err);
@@ -733,10 +1102,60 @@ app.post('/api/generate-voice', async (req, res) => {
 });
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (!isProduction) {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+    data: {},
+  };
+}
+export function injectQuery(url) { return url; }
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+        ws: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -750,7 +1169,7 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Kathputli Reel Studio running on http://localhost:${PORT}`);
   });
 }

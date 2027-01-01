@@ -94,6 +94,19 @@ const EXPRESSION_RULES: Rule[] = [
       /\bghoda\b/i,
       /\bpopat\b/i,
       /\btohfa\b/i,
+      /\bhatt re\b/i,
+      /\bpol khol\b/i,
+      /\bsasural\b/i,
+      /\bwarna\b/i,
+      /\bbawaal\b/i,
+      /\bkhatam\b/i,
+      /\bchatur\b/i,
+      /\bgolmaal\b/i,
+      /\bjhoot\b/i,
+      /\bred\s+flag\b/i,
+      /\bkalesh\b/i,
+      /\btea\s+spill\b/i,
+      /\binfluencer\b/i,
     ],
   },
   {
@@ -101,7 +114,7 @@ const EXPRESSION_RULES: Rule[] = [
     energy: 'normal',
     action: 'facepalm_tilt',
     reason: 'Sigh / sad beat',
-    patterns: [/<sigh>/i, /\bro(na|ne|ta|ti)?\b/i, /\bcry\b/i, /\bbarbaad\b/i, /\baansu\b/i, /\bafsos\b/i, /\bbechara\b/i],
+    patterns: [/<sigh>/i, /\bro(na|ne|ta|ti)?\b/i, /\bcry\b/i, /\bbarbaad\b/i, /\baansu\b/i, /\bafsos\b/i, /\bbechara\b/i, /\bghost\b/i, /\bcooked\b/i, /\bminus\s+ten\b/i, /\baura\b/i],
   },
   {
     expr: 'confused',
@@ -118,6 +131,7 @@ const EXPRESSION_RULES: Rule[] = [
       /\bsamajh nahi\b/i,
       /\bkaise\b/i,
       /\bkyun\b/i,
+      /\bsituationship\b/i,
       /\?\s*$/,
     ],
   },
@@ -135,6 +149,7 @@ const EXPRESSION_RULES: Rule[] = [
       /\bboom\b/i,
       /\bhosh\b/i,
       /\bteen hazaar\b/i,
+      /\bbill fat\b/i,
     ],
   },
   {
@@ -157,6 +172,7 @@ const EXPRESSION_RULES: Rule[] = [
       /\bgst\b/i,
       /\brule\b/i,
       /\bsave\b/i,
+      /\breal talk\b/i,
     ],
   },
   {
@@ -174,6 +190,11 @@ const EXPRESSION_RULES: Rule[] = [
       /\bbilkul\b/i,
       /\bfree\b/i,
       /\bdiscount\b/i,
+      /\bgreen\s+flag\b/i,
+      /\bmain[\s-]character\b/i,
+      /\bno\s+cap\b/i,
+      /\bdelulu\b/i,
+      /\bpookie\b/i,
     ],
   },
   {
@@ -188,13 +209,20 @@ const EXPRESSION_RULES: Rule[] = [
     energy: 'normal',
     action: 'pop_in',
     reason: 'Excited win',
-    patterns: [/\bwow\b/i, /\bmast\b/i, /\bkamaal\b/i, /\bchokho\b/i, /\bprofit\b/i, /\bjackpot\b/i, /\bsuper\b/i, /\bbach gaye\b/i],
+    patterns: [/\bwow\b/i, /\bwaah\b/i, /\boye hoye\b/i, /\bgajab\b/i, /\bjhakaas\b/i, /\bdhamaal\b/i, /\bmast\b/i, /\bkamaal\b/i, /\bchokho\b/i, /\bprofit\b/i, /\bjackpot\b/i, /\bsuper\b/i, /\bbach gaye\b/i],
+  },
+  {
+    expr: 'shy_smug',
+    energy: 'normal',
+    action: 'wave_greet',
+    reason: 'Swag welcome',
+    patterns: [/\bpadhaaro\b/i, /\bnamaste\b/i, /\bkhamma ghani\b/i, /\bram ram\b/i, /\bswagat\b/i, /\bwelcome\b/i, /\bhello\b/i],
   },
   {
     expr: 'side_eye',
     energy: 'calm',
     reason: 'Suspicion',
-    patterns: [/\bsach mein\b/i, /\bpakka\b/i, /\bbharosa\b/i, /\bwaise\b/i, /\bdekho\b/i, /\bclaim\b/i],
+    patterns: [/\bsach mein\b/i, /\bpakka\b/i, /\bbharosa\b/i, /\bwaise\b/i, /\bdekho\b/i, /\bclaim\b/i, /\bscout\s*op\b/i, /\blove\s*gill\b/i, /\bpatch[\s-]?up\b/i],
   },
 ];
 
@@ -243,12 +271,14 @@ function detectBeatForChunk(
 
   for (const rule of EXPRESSION_RULES) {
     if (rule.patterns.some((p) => p.test(cleaned))) {
-      // Only genuine punchlines / gasps / laughs go hyper — normal dialogue stays grounded!
+      // Trigger punchy hyper comedy energy on shocks, reveals, roasts, laughs & dramatic punches!
       const isPeakRule =
         rule.expr === 'shocked' ||
         rule.expr === 'mindblown' ||
-        (rule.expr === 'rofl' && /<laugh>|ha+ha+/i.test(cleaned)) ||
-        (rule.expr === 'angry_roast' && /!/.test(cleaned));
+        rule.expr === 'angry_roast' ||
+        (rule.expr === 'rofl' && /<laugh>|ha+ha+|lo+l/i.test(cleaned)) ||
+        (rule.expr === 'starry_eyes' && /!/.test(cleaned)) ||
+        (rule.expr === 'shy_smug' && /!{1,}/.test(cleaned));
       const resolved: ResolvedEnergy = isPeakRule ? 'hyper' : rule.energy === 'hyper' ? 'normal' : rule.energy;
       return {
         expression: rule.expr,
@@ -261,19 +291,29 @@ function detectBeatForChunk(
   }
 
   // Punctuation tone fallback when no specific keyword matched
+  if (/\?!|!\?/.test(cleaned)) {
+    return {
+      expression: 'shocked',
+      reactionExpression: 'rofl',
+      energy: 'hyper',
+      suggestedAction: 'shock_jump',
+      reason: 'Wild surprise',
+    };
+  }
   if (/\?$/.test(cleaned)) {
     return {
-      expression: fallbackExpr,
+      expression: fallbackExpr === 'confused' ? 'confused' : fallbackExpr,
       reactionExpression: fallbackReaction,
-      energy: 'calm',
+      energy: 'normal',
+      suggestedAction: 'scratch_head',
       reason: 'Question',
     };
   }
-  if (/!{2,}/.test(cleaned)) {
+  if (/!/.test(cleaned)) {
     return {
       expression: fallbackExpr,
-      reactionExpression: fallbackReaction,
-      energy: 'hyper',
+      reactionExpression: COMPLEMENTARY_REACTION[fallbackExpr] || fallbackReaction,
+      energy: /!{2,}/.test(cleaned) ? 'hyper' : 'normal',
       reason: 'High punch',
     };
   }
@@ -331,16 +371,24 @@ export function extractExpressionBeats(scene: ReelScene): ExpressionBeat[] {
     const merged: string[] = [];
     for (const part of parts) {
       const isTag = /^<(?:laugh|gasp|sigh|breath)>$/i.test(part);
+      const prev = merged[merged.length - 1] || '';
+      const isBigPunch = /\?!|!\?|<laugh>|<gasp>|<sigh>/i.test(part);
       if (isTag && merged.length > 0) {
-        merged[merged.length - 1] = `${merged[merged.length - 1]} ${part}`;
-      } else if (part.length < 10 && merged.length > 0 && !/[!?]/.test(merged[merged.length - 1])) {
-        merged[merged.length - 1] = `${merged[merged.length - 1]} ${part}`;
+        merged[merged.length - 1] = `${prev} ${part}`;
+      } else if (merged.length > 0 && !isBigPunch && (part.length < 24 || prev.length < 22)) {
+        merged[merged.length - 1] = `${prev} ${part}`;
       } else {
         merged.push(part);
       }
     }
 
-    (merged.length > 0 ? merged : [raw]).slice(0, 5).forEach((text) => {
+    // Keep at most 3 clear ordered narrative beats per single-speaker line (setup -> turn -> punchline)
+    while (merged.length > 3) {
+      const last = merged.pop()!;
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${last}`;
+    }
+
+    (merged.length > 0 ? merged : [raw]).forEach((text) => {
       rawChunks.push({ speaker: baseSpeaker, text });
     });
   }
@@ -387,11 +435,20 @@ export interface LiveBeatState {
   action: ActionId;
   activeCaptionText: string;
   activeBeat: ExpressionBeat | null;
+  prevSpeaker: 'bantu' | 'babli';
+  prevSpeakerExpr: ExpressionId;
+  prevListenerExpr: ExpressionId;
+  prevEnergy: ResolvedEnergy;
+  prevAction: ActionId;
+  transitionBlend: number;
 }
+
+const ENTRY_HANDOFF_SEC = 1.75;
+const BEAT_BLEND_SEC = 0.34;
 
 /**
  * Returns the exact live expression, calibrated energy tier (calm/normal/hyper),
- * active action, and exact matching spoken line synced to playback time.
+ * active action, previous beat context for silky pose morphing, and matching spoken line.
  */
 export function resolveLiveExpressions(
   scene: ReelScene,
@@ -400,8 +457,14 @@ export function resolveLiveExpressions(
   defaultSpeaker: 'bantu' | 'babli',
 ): LiveBeatState {
   const beats = extractExpressionBeats(scene);
-  const progress = Math.max(0, Math.min(0.999, sceneLocalTime / Math.max(0.2, sceneDur)));
-  const beat = beats.find((b) => progress >= b.startRatio && progress < b.endRatio) || beats[beats.length - 1];
+  const safeDur = Math.max(0.2, sceneDur);
+  const progress = Math.max(0, Math.min(0.999, sceneLocalTime / safeDur));
+  const beatIdx = Math.max(
+    0,
+    beats.findIndex((b) => progress >= b.startRatio && progress < b.endRatio),
+  );
+  const beat = beats[beatIdx] || beats[beats.length - 1];
+  const prevBeat = beatIdx > 0 ? beats[beatIdx - 1] : null;
 
   // Exact matching subtitle for whoever is currently speaking!
   const exactLineCaption =
@@ -414,44 +477,97 @@ export function resolveLiveExpressions(
   const fallbackEnergy: ResolvedEnergy =
     sceneEnergy === 'auto' ? inferBaseEnergyFromAction(scene.action) : sceneEnergy;
 
-  if (!auto) {
+  if (!auto || !beat) {
+    const spk = scene.speaker === 'both' && beat ? beat.speaker : defaultSpeaker;
     return {
-      speaker: scene.speaker === 'both' && beat ? beat.speaker : defaultSpeaker,
+      speaker: spk,
       speakerExpr: scene.expression,
       listenerExpr: scene.reactionExpression,
       energy: fallbackEnergy,
       action: scene.action,
       activeCaptionText: exactLineCaption,
       activeBeat: beat || null,
+      prevSpeaker: spk,
+      prevSpeakerExpr: scene.expression,
+      prevListenerExpr: scene.reactionExpression,
+      prevEnergy: fallbackEnergy,
+      prevAction: scene.action,
+      transitionBlend: 1,
     };
   }
 
-  if (!beat) {
-    return {
-      speaker: defaultSpeaker,
-      speakerExpr: scene.expression,
-      listenerExpr: scene.reactionExpression,
-      energy: fallbackEnergy,
-      action: scene.action,
-      activeCaptionText: exactLineCaption,
-      activeBeat: null,
-    };
-  }
-
-  // Keep user's signature stage action during dance/spin/mic-drop/slide, otherwise adapt to beat!
-  const keepSceneAction =
+  const isEntryAction =
+    scene.action === 'slide_in' || scene.action === 'wave_greet' || scene.action === 'pop_in';
+  const isLockedAction =
     scene.action === 'victory_dance' ||
     scene.action === 'spin_reveal' ||
-    scene.action === 'slide_in' ||
     scene.action === 'mic_drop';
 
+  // Smoothly hand off from entry wave/slide after 1.75s instead of snapping in 1 frame
+  const keepSceneAction = isLockedAction || (isEntryAction && sceneLocalTime < ENTRY_HANDOFF_SEC);
+  const resolvedAction = keepSceneAction ? scene.action : (beat.suggestedAction || scene.action);
+  const prevBeatAction: ActionId = isLockedAction
+    ? scene.action
+    : isEntryAction && prevBeat && prevBeat.startRatio * safeDur < ENTRY_HANDOFF_SEC
+      ? scene.action
+      : (prevBeat?.suggestedAction || scene.action);
+
+  const curSpeaker: 'bantu' | 'babli' = scene.speaker === 'both' ? beat.speaker : defaultSpeaker;
+
+  // Check if we just crossed a beat boundary OR the 1.75s entry-action handoff
+  const beatStartSec = beat.startRatio * safeDur;
+  const beatElapsed = sceneLocalTime - beatStartSec;
+  const handoffElapsed = sceneLocalTime - ENTRY_HANDOFF_SEC;
+
+  if (prevBeat && beatElapsed >= 0 && beatElapsed < BEAT_BLEND_SEC) {
+    return {
+      speaker: curSpeaker,
+      speakerExpr: beat.expression,
+      listenerExpr: beat.reactionExpression,
+      energy: beat.energy,
+      action: resolvedAction,
+      activeCaptionText: exactLineCaption,
+      activeBeat: beat,
+      prevSpeaker: scene.speaker === 'both' ? prevBeat.speaker : defaultSpeaker,
+      prevSpeakerExpr: prevBeat.expression,
+      prevListenerExpr: prevBeat.reactionExpression,
+      prevEnergy: prevBeat.energy,
+      prevAction: prevBeatAction,
+      transitionBlend: Math.max(0, Math.min(1, beatElapsed / BEAT_BLEND_SEC)),
+    };
+  }
+
+  if (isEntryAction && !keepSceneAction && handoffElapsed >= 0 && handoffElapsed < BEAT_BLEND_SEC && resolvedAction !== scene.action) {
+    return {
+      speaker: curSpeaker,
+      speakerExpr: beat.expression,
+      listenerExpr: beat.reactionExpression,
+      energy: beat.energy,
+      action: resolvedAction,
+      activeCaptionText: exactLineCaption,
+      activeBeat: beat,
+      prevSpeaker: curSpeaker,
+      prevSpeakerExpr: beat.expression,
+      prevListenerExpr: beat.reactionExpression,
+      prevEnergy: beat.energy,
+      prevAction: scene.action,
+      transitionBlend: Math.max(0, Math.min(1, handoffElapsed / BEAT_BLEND_SEC)),
+    };
+  }
+
   return {
-    speaker: scene.speaker === 'both' ? beat.speaker : defaultSpeaker,
+    speaker: curSpeaker,
     speakerExpr: beat.expression,
     listenerExpr: beat.reactionExpression,
     energy: beat.energy,
-    action: keepSceneAction ? scene.action : (beat.suggestedAction || scene.action),
+    action: resolvedAction,
     activeCaptionText: exactLineCaption,
     activeBeat: beat,
+    prevSpeaker: curSpeaker,
+    prevSpeakerExpr: beat.expression,
+    prevListenerExpr: beat.reactionExpression,
+    prevEnergy: beat.energy,
+    prevAction: resolvedAction,
+    transitionBlend: 1,
   };
 }

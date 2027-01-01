@@ -18,7 +18,12 @@ interface ExportPanelProps {
   isExporting: boolean;
   exportProgress: number;
   exportStatus: string | null;
+  exportQuality: 'standard' | 'hd' | 'ultra';
+  onChangeExportQuality: (q: 'standard' | 'hd' | 'ultra') => void;
+  exportFps: 30 | 60;
+  onChangeExportFps: (fps: 30 | 60) => void;
   onExportVideo: () => void;
+  onCancelExport: () => void;
   onExportContactSheet: () => void;
   onExportManifest: () => void;
   onExportEditableJson: () => void;
@@ -37,7 +42,12 @@ export function ExportPanel({
   isExporting,
   exportProgress,
   exportStatus,
+  exportQuality,
+  onChangeExportQuality,
+  exportFps,
+  onChangeExportFps,
   onExportVideo,
+  onCancelExport,
   onExportContactSheet,
   onExportManifest,
   onExportEditableJson,
@@ -59,21 +69,89 @@ export function ExportPanel({
           Export reel
         </h2>
         <p className="text-sm text-[#A3998E]">
-          9:16 vertical · 1080×1920 · {totalSec.toFixed(1)} s · {project.scenes.length} scenes
+          9:16 vertical · {exportQuality === 'standard' ? '720×1280 (Fast)' : '1080×1920'} · {totalSec.toFixed(1)} s · {project.scenes.length} scenes
         </p>
       </div>
 
       {/* Primary Video Export */}
       <div className="space-y-3">
-        <button
-          type="button"
-          disabled={isExporting}
-          onClick={onExportVideo}
-          className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#E09F3E] px-4 py-3 text-sm font-semibold text-[#16120D] transition-colors hover:bg-[#EEB358] disabled:opacity-60"
-        >
-          <Video className="h-4 w-4" />
-          <span>{isExporting ? `Recording ${Math.round(exportProgress * 100)}%` : 'Export Video (WebM)'}</span>
-        </button>
+        <div className="space-y-1.5">
+          <span className="block text-xs font-medium text-[#C7BEB3]">Frame rate (zero dropped frames)</span>
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#141216] p-1">
+            {(
+              [
+                { id: 30, label: '30 fps Smooth' },
+                { id: 60, label: '60 fps Ultra' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={isExporting}
+                onClick={() => onChangeExportFps(opt.id)}
+                className={`rounded-md py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-50 ${
+                  exportFps === opt.id
+                    ? 'bg-[#E09F3E] text-[#16120D]'
+                    : 'text-[#B3A99E] hover:text-[#F5F1EB]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="block text-xs font-medium text-[#C7BEB3]">Export quality (H.264 MP4)</span>
+          <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#141216] p-1">
+            {(
+              [
+                { id: 'standard', label: 'Fast 720p' },
+                { id: 'hd', label: 'HD 1080p' },
+                { id: 'ultra', label: 'Ultra' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={isExporting}
+                onClick={() => onChangeExportQuality(opt.id)}
+                className={`rounded-md py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-50 ${
+                  exportQuality === opt.id
+                    ? 'bg-[#E09F3E] text-[#16120D]'
+                    : 'text-[#B3A99E] hover:text-[#F5F1EB]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={onExportVideo}
+            className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#E09F3E] px-4 py-3 text-sm font-semibold text-[#16120D] transition-colors hover:bg-[#EEB358] disabled:opacity-60"
+          >
+            <Video className="h-4 w-4" />
+            <span>
+              {isExporting
+                ? `Rendering ${Math.round(exportProgress * 100)}%`
+                : `Export Smooth MP4 (${exportFps} fps)`}
+            </span>
+          </button>
+          {isExporting && (
+            <button
+              type="button"
+              onClick={onCancelExport}
+              className="rounded-lg border border-white/20 bg-white/[0.04] px-3 py-3 text-xs font-medium text-[#F87171] transition-colors hover:bg-[#DC2626]/15 whitespace-nowrap"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
 
         {isExporting && (
           <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">

@@ -17,6 +17,7 @@ export type ExpressionId =
 export type ActionId =
   | 'bounce_talk'
   | 'pop_in'
+  | 'wave_greet'
   | 'scratch_head'
   | 'victory_dance'
   | 'shock_jump'
@@ -162,6 +163,36 @@ export interface SceneInfographic {
 
 export type ActionEnergy = 'auto' | 'calm' | 'normal' | 'hyper';
 
+export type BackdropPatternId =
+  | 'none'
+  | 'jaali_arches'
+  | 'jharokha'
+  | 'mela_stripes'
+  | 'polka_mandala'
+  | 'starfield'
+  | 'brick_courtyard'
+  | 'chalk_grid'
+  | 'speed_rays';
+
+export interface CustomBackdropConfig {
+  enabled?: boolean;
+  skyTop: string;
+  skyMid: string;
+  skyBottom: string;
+  floorColor: string;
+  accentColor: string;
+  curtainColor: string;
+  showCurtains: boolean;
+  showToran: boolean;
+  showFairyLights: boolean;
+  showSpotlight: boolean;
+  showMotes: boolean;
+  pattern: BackdropPatternId;
+  glowIntensity: number; // 0 to 1
+  customImageUrl?: string;
+  customImageDim?: number; // 0 to 0.85
+}
+
 export interface ReelScene {
   id: string;
   speaker: SpeakerId;
@@ -174,6 +205,7 @@ export interface ReelScene {
   energy?: ActionEnergy;
   action: ActionId;
   backdrop: BackdropId;
+  customBackdrop?: CustomBackdropConfig;
   cameraShot: CameraShotId;
   sfx: SfxId;
   prop?: PropId;
@@ -188,6 +220,7 @@ export interface ReelScene {
   audioBase64?: string;
   audioMimeType?: string;
   audioDurationSec?: number;
+  voiceSignature?: string;
 }
 
 export interface ReelProject {
@@ -216,6 +249,8 @@ export interface AudioMixSettings {
   sfxVolume: number;
   musicVolume: number;
   musicEnabled: boolean;
+  entryMusicEnabled?: boolean;
+  entryMusicVolume?: number;
   muted: boolean;
   showSafeZone: boolean;
   showCaptions: boolean;

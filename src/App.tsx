@@ -12,6 +12,8 @@ import {
 import type {
   ActionId,
   AudioMixSettings,
+  BackdropId,
+  CustomBackdropConfig,
   ExpressionId,
   LanguageMix,
   ReelProject,
@@ -30,13 +32,42 @@ import {
 } from './data/presets.ts';
 import { StudioAudioEngine } from './engine/audioEngine.ts';
 import { cleanSpokenText } from './engine/dialogueExpression.ts';
+import {
+  exportReelOffline,
+  getExportDimensions,
+  isWebCodecsExportSupported,
+  type ExportFps,
+} from './engine/offlineExporter.ts';
 import { renderContactSheet, renderFrame, type StageAssets } from './engine/stageRenderer.ts';
+import { getCachedVoiceAudio, setCachedVoiceAudio } from './engine/voiceCache.ts';
 import { ScriptPanel } from './components/ScriptPanel.tsx';
 import { ScenesPanel } from './components/ScenesPanel.tsx';
+import { BackgroundDesignerPanel } from './components/BackgroundDesignerPanel.tsx';
 import { VoicesPanel } from './components/VoicesPanel.tsx';
 import { ExportPanel } from './components/ExportPanel.tsx';
 
-type StudioTab = 'script' | 'scenes' | 'voices' | 'export';
+type StudioTab = 'script' | 'scenes' | 'backgrounds' | 'voices' | 'export';
+
+function getSceneEntryLeadInSec(sceneIndex: number, scenes: ReelScene[], entryMusicEnabled: boolean): number {
+  if (!entryMusicEnabled) return 0;
+  const sc = scenes[sceneIndex];
+  if (!sc) return 0;
+  let seenBantu = false;
+  let seenBabli = false;
+  for (let i = 0; i < sceneIndex; i++) {
+    const prev = scenes[i];
+    if (prev.speaker === 'bantu') seenBantu = true;
+    else if (prev.speaker === 'babli') seenBabli = true;
+    else if (prev.speaker === 'both') {
+      seenBantu = true;
+      seenBabli = true;
+    }
+  }
+  if (sc.speaker === 'bantu' && !seenBantu) return 1.15;
+  if (sc.speaker === 'babli' && !seenBabli) return 1.15;
+  if (sc.speaker === 'both' && (!seenBantu || !seenBabli)) return 1.15;
+  return 0;
+}
 
 const STORAGE_KEY = 'kathputli_reel_studio_saved_v1';
 
@@ -50,6 +81,18 @@ function formatTime(sec: number): string {
 
 function makeSceneId(): string {
   return `sc_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function getSceneVoiceSignature(sc: ReelScene, proj: ReelProject): string {
+  return JSON.stringify([
+    sc.speaker,
+    sc.dialogue.trim(),
+    sc.voiceStyle.trim(),
+    proj.bantuVoice.voice,
+    proj.bantuVoice.stylePrompt.trim(),
+    proj.babliVoice.voice,
+    proj.babliVoice.stylePrompt.trim(),
+  ]);
 }
 
 function loadSavedProjects(): ReelProject[] {
@@ -73,8 +116,10 @@ export default function App() {
   const [mix, setMix] = useState<AudioMixSettings>({
     voiceVolume: 1.0,
     sfxVolume: 0.72,
-    musicVolume: 0.14,
+    musicVolume: 0.2,
     musicEnabled: true,
+    entryMusicEnabled: true,
+    entryMusicVolume: 0.42,
     muted: false,
     showSafeZone: false,
     showCaptions: true,
@@ -95,10 +140,14 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportQuality, setExportQuality] = useState<'standard' | 'hd' | 'ultra'>('hd');
+  const [exportFps, setExportFps] = useState<ExportFps>(60);
+  const exportAbortRef = useRef<AbortController | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioEngineRef = useRef<StudioAudioEngine | null>(null);
   const audioBuffersRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const auditionCacheRef = useRef<Map<string, AudioBuffer>>(new Map());
   const assetsRef = useRef<StageAssets>({ bantuImg: null, babliImg: null });
 
   const playbackStateRef = useRef({
@@ -110,6 +159,10 @@ export default function App() {
     lastFrameTs: 0,
     triggeredSceneAudio: -1,
     exporting: false,
+    exportSceneStartAudio: 0,
+    exportReelStartAudio: 0,
+    exportFinishing: false,
+    exportFinishEndAudio: 0,
   });
   const enteredCharsRef = useRef<{ bantu: boolean; babli: boolean }>({ bantu: false, babli: false });
   const entryVoiceTimerRef = useRef<number | null>(null);
@@ -119,10 +172,14 @@ export default function App() {
   const mixRef = useRef(mix);
   mixRef.current = mix;
 
-  // Derived timeline math
+  // Derived timeline math (includes entry BG music lead-in so voices never cut off early!)
   const sceneDurations = useMemo(
-    () => project.scenes.map((s) => Math.max(0.5, s.audioDurationSec || s.durationSec)),
-    [project.scenes],
+    () =>
+      project.scenes.map((s, idx) => {
+        const leadIn = getSceneEntryLeadInSec(idx, project.scenes, mix.entryMusicEnabled !== false);
+        return Math.max(0.5, (s.audioDurationSec || s.durationSec) + leadIn);
+      }),
+    [project.scenes, mix.entryMusicEnabled],
   );
   const totalDuration = useMemo(
     () => sceneDurations.reduce((acc, d) => acc + d, 0),
@@ -134,19 +191,78 @@ export default function App() {
     return acc + sceneLocalTime;
   }, [activeSceneIndex, sceneLocalTime, sceneDurations]);
 
-  // Initialize audio engine once
+  // Initialize audio engine & warm up Indian speechSynthesis voices once
   useEffect(() => {
     const engine = new StudioAudioEngine();
     audioEngineRef.current = engine;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+    }
     return () => {
       engine.dispose();
       audioEngineRef.current = null;
     };
   }, []);
 
+  // Hydrate previously baked WAV audio from IndexedDB or scene audioBase64 so playback never wastes TTS quota
+  useEffect(() => {
+    let cancelled = false;
+    const engine = audioEngineRef.current;
+    if (!engine) return;
+
+    const hydrate = async () => {
+      const updates = new Map<string, { audioBase64: string; audioMimeType: string; audioDurationSec: number; voiceSignature: string }>();
+      for (const sc of project.scenes) {
+        if (audioBuffersRef.current.has(sc.id)) continue;
+        const sig = getSceneVoiceSignature(sc, project);
+        if (sc.audioBase64) {
+          try {
+            const buf = await engine.decodeBase64Audio(sc.audioBase64);
+            if (!cancelled) audioBuffersRef.current.set(sc.id, buf);
+          } catch {
+            // ignore corrupt base64
+          }
+          continue;
+        }
+        const cached = await getCachedVoiceAudio(sig);
+        if (cached && !cancelled) {
+          try {
+            const buf = await engine.decodeBase64Audio(cached.audioBase64);
+            if (!cancelled) {
+              audioBuffersRef.current.set(sc.id, buf);
+              updates.set(sc.id, { ...cached, voiceSignature: sig });
+            }
+          } catch {
+            // ignore invalid cache
+          }
+        }
+      }
+      if (!cancelled && updates.size > 0) {
+        setProject((prev) => ({
+          ...prev,
+          scenes: prev.scenes.map((sc) => {
+            const hit = updates.get(sc.id);
+            return hit ? { ...sc, ...hit } : sc;
+          }),
+        }));
+      }
+    };
+
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id, project.scenes]);
+
   // Sync audio mixer settings
   useEffect(() => {
-    audioEngineRef.current?.setMix(mix.voiceVolume, mix.sfxVolume, mix.musicVolume, mix.muted);
+    audioEngineRef.current?.setMix(
+      mix.voiceVolume,
+      mix.sfxVolume,
+      mix.musicVolume,
+      mix.muted,
+      mix.entryMusicVolume ?? 0.42,
+    );
     if (isPlaying && mix.musicEnabled && !mix.muted) {
       audioEngineRef.current?.startFolkGroove();
     } else {
@@ -176,7 +292,7 @@ export default function App() {
     }
   }, []);
 
-  // Helper to start a scene's audio, Rajasthani swag entry beat & SFX cue
+  // Helper to start a scene's audio, festive Rajasthani Entry BG Music & SFX cue
   const triggerSceneAudio = useCallback((sceneIdx: number) => {
     const proj = projectRef.current;
     const sc = proj.scenes[sceneIdx];
@@ -184,46 +300,60 @@ export default function App() {
     if (!sc || !engine) return;
 
     clearEntryVoiceTimer();
+    const entryEnabled = mixRef.current.entryMusicEnabled !== false;
+    const leadInSec = getSceneEntryLeadInSec(sceneIdx, proj.scenes, entryEnabled);
 
-    // Detect first entry of Bantu or Babli in this reel and fire their signature Rajasthani beat!
+    // Detect first entry of Bantu or Babli in this reel and fire their festive Rajasthani Entry BG Music!
     let entryBeatPlayed = false;
-    if (sc.speaker === 'bantu' && !enteredCharsRef.current.bantu) {
-      enteredCharsRef.current.bantu = true;
-      engine.playRajasthaniEntry('bantu');
-      entryBeatPlayed = true;
-    } else if (sc.speaker === 'babli' && !enteredCharsRef.current.babli) {
-      enteredCharsRef.current.babli = true;
-      engine.playRajasthaniEntry('babli');
-      entryBeatPlayed = true;
-    } else if (sc.speaker === 'both' && (!enteredCharsRef.current.bantu || !enteredCharsRef.current.babli)) {
-      if (!enteredCharsRef.current.bantu) {
+    if (entryEnabled && leadInSec > 0) {
+      if (sc.speaker === 'bantu') {
         enteredCharsRef.current.bantu = true;
-        engine.playRajasthaniEntry('bantu');
-      } else {
+        engine.playEntryBgMusic('bantu');
+        entryBeatPlayed = true;
+      } else if (sc.speaker === 'babli') {
         enteredCharsRef.current.babli = true;
-        engine.playRajasthaniEntry('babli');
+        engine.playEntryBgMusic('babli');
+        entryBeatPlayed = true;
+      } else {
+        enteredCharsRef.current.bantu = true;
+        enteredCharsRef.current.babli = true;
+        engine.playEntryBgMusic('grand');
+        entryBeatPlayed = true;
       }
-      entryBeatPlayed = true;
     } else if (sc.sfx && sc.sfx !== 'none') {
       engine.playSfx(sc.sfx, sc.speaker);
     }
 
     const cachedBuf = audioBuffersRef.current.get(sc.id);
-    if (cachedBuf) {
-      const rate = sc.speaker === 'babli' ? proj.babliVoice.pitchHint : proj.bantuVoice.pitchHint;
-      if (entryBeatPlayed) {
-        // Give the Rajasthani dholak entry riff a punchy beat before dialogue drops!
+    const baseRate = sc.speaker === 'babli' ? proj.babliVoice.pitchHint : proj.bantuVoice.pitchHint;
+    const rate = Math.min(1.22, baseRate * 1.06);
+    const playLine = () => {
+      const activeEngine = audioEngineRef.current;
+      if (!activeEngine) return;
+      if (cachedBuf) {
+        activeEngine.playVoiceBuffer(cachedBuf, sc.speaker, rate);
+      } else if (!playbackStateRef.current.exporting) {
+        activeEngine.speakFallback(sc.dialogue, sc.speaker, baseRate);
+      } else {
+        activeEngine.stopVoice();
+      }
+    };
+
+    if (entryBeatPlayed) {
+      if (playbackStateRef.current.exporting && cachedBuf) {
+        // Sample-accurate Web Audio scheduling during export — zero setTimeout jitter!
+        engine.playVoiceBuffer(cachedBuf, sc.speaker, rate, leadInSec);
+      } else {
+        // Wait for the exact entry BG music fanfare beat so voice drops right on the downbeat!
         entryVoiceTimerRef.current = window.setTimeout(() => {
           entryVoiceTimerRef.current = null;
           if (playbackStateRef.current.isPlaying) {
-            audioEngineRef.current?.playVoiceBuffer(cachedBuf, sc.speaker, rate);
+            playLine();
           }
-        }, 1050);
-      } else {
-        engine.playVoiceBuffer(cachedBuf, sc.speaker, rate);
+        }, Math.round(leadInSec * 1000));
       }
     } else {
-      engine.stopVoice();
+      playLine();
     }
   }, [clearEntryVoiceTimer]);
 
@@ -283,27 +413,67 @@ export default function App() {
 
       if (st.isPlaying && proj.scenes.length > 0) {
         const curScene = proj.scenes[st.sceneIndex];
-        const curDur = Math.max(0.5, curScene.audioDurationSec || curScene.durationSec);
+        const curLeadIn = getSceneEntryLeadInSec(st.sceneIndex, proj.scenes, mixRef.current.entryMusicEnabled !== false);
+        const curDur = Math.max(0.5, (curScene.audioDurationSec || curScene.durationSec) + curLeadIn);
 
         if (st.triggeredSceneAudio !== st.sceneIndex) {
           st.triggeredSceneAudio = st.sceneIndex;
           triggerSceneAudio(st.sceneIndex);
         }
 
-        st.sceneLocalTime += dt;
-        st.globalTime += dt;
+        if (st.exporting) {
+          // Lock export timeline directly to Web Audio hardware clock so A/V NEVER drifts!
+          const nowAudio = audioEngineRef.current?.getCurrentTime() ?? st.exportReelStartAudio;
+          st.sceneLocalTime = Math.max(0, nowAudio - st.exportSceneStartAudio);
+          st.globalTime = Math.max(0, nowAudio - st.exportReelStartAudio);
 
-        if (st.sceneLocalTime >= curDur) {
-          if (st.sceneIndex < proj.scenes.length - 1) {
-            st.sceneIndex += 1;
-            st.sceneLocalTime = 0;
-            st.triggeredSceneAudio = st.sceneIndex;
-            triggerSceneAudio(st.sceneIndex);
-            setActiveSceneIndex(st.sceneIndex);
-          } else {
-            // Reached end of reel
-            if (st.exporting && stopExportRef.current) {
+          if (st.exportFinishing) {
+            if (nowAudio >= st.exportFinishEndAudio && stopExportRef.current) {
               stopExportRef.current();
+            }
+          } else if (st.sceneLocalTime >= curDur) {
+            if (st.sceneIndex < proj.scenes.length - 1) {
+              st.sceneIndex += 1;
+              st.exportSceneStartAudio = nowAudio;
+              st.sceneLocalTime = 0;
+              st.triggeredSceneAudio = st.sceneIndex;
+              triggerSceneAudio(st.sceneIndex);
+              setActiveSceneIndex(st.sceneIndex);
+            } else {
+              // Brief 350ms outro breathing hold so the final word & confetti fade smoothly!
+              st.exportFinishing = true;
+              st.exportFinishEndAudio = nowAudio + 0.35;
+              st.sceneLocalTime = curDur;
+            }
+          }
+
+          // Throttle React progress/time updates to ~280ms so UI re-renders never choke recording!
+          if (ts - lastUiSync > 280) {
+            const total = proj.scenes.reduce((a, s, i) => {
+              const li = getSceneEntryLeadInSec(i, proj.scenes, mixRef.current.entryMusicEnabled !== false);
+              return a + Math.max(0.5, (s.audioDurationSec || s.durationSec) + li);
+            }, 0);
+            setExportProgress(Math.min(1, st.globalTime / Math.max(0.5, total)));
+            setSceneLocalTime(st.sceneLocalTime);
+            lastUiSync = ts;
+          }
+        } else {
+          st.sceneLocalTime += dt;
+          st.globalTime += dt;
+
+          // Avoid cutting off a scene mid-sentence if live speechSynthesis takes slightly longer!
+          const waitingForSpeech =
+            !audioBuffersRef.current.has(curScene.id) &&
+            Boolean(audioEngineRef.current?.isSpeaking()) &&
+            st.sceneLocalTime < curDur + 4.5;
+
+          if (st.sceneLocalTime >= curDur && !waitingForSpeech) {
+            if (st.sceneIndex < proj.scenes.length - 1) {
+              st.sceneIndex += 1;
+              st.sceneLocalTime = 0;
+              st.triggeredSceneAudio = st.sceneIndex;
+              triggerSceneAudio(st.sceneIndex);
+              setActiveSceneIndex(st.sceneIndex);
             } else {
               st.isPlaying = false;
               st.sceneLocalTime = curDur;
@@ -314,16 +484,11 @@ export default function App() {
               audioEngineRef.current?.stopFolkGroove();
             }
           }
-        }
 
-        if (st.exporting) {
-          const total = proj.scenes.reduce((a, s) => a + Math.max(0.5, s.audioDurationSec || s.durationSec), 0);
-          setExportProgress(Math.min(1, st.globalTime / Math.max(0.5, total)));
-        }
-
-        if (ts - lastUiSync > 70) {
-          setSceneLocalTime(st.sceneLocalTime);
-          lastUiSync = ts;
+          if (ts - lastUiSync > 70) {
+            setSceneLocalTime(st.sceneLocalTime);
+            lastUiSync = ts;
+          }
         }
       }
 
@@ -332,7 +497,9 @@ export default function App() {
       if (canvas) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          const amp = st.isPlaying ? audioEngineRef.current?.getVoiceAmplitude() ?? 0 : 0;
+          const engine = audioEngineRef.current;
+          const amp = st.isPlaying ? engine?.getVoiceAmplitude() ?? 0 : 0;
+          const leadIn = getSceneEntryLeadInSec(st.sceneIndex, proj.scenes, mixRef.current.entryMusicEnabled !== false);
           renderFrame({
             ctx,
             project: proj,
@@ -342,8 +509,11 @@ export default function App() {
             idleTime: st.idleTime,
             voiceAmplitude: amp,
             isPlaying: st.isPlaying,
+            entryLeadInSec: leadIn,
+            activeFallbackSpeaker: st.isPlaying ? engine?.getActiveFallbackSpeaker() ?? null : null,
+            exportSmooth: st.exporting,
             assets: assetsRef.current,
-            mix: mixRef.current,
+            mix: st.exporting ? { ...mixRef.current, showSafeZone: false } : mixRef.current,
           });
         }
       }
@@ -465,78 +635,142 @@ export default function App() {
     }
   };
 
-  // Generate voice audio for a single scene via Gemini 3.8 Flash TTS
-  const generateVoiceForScene = useCallback(async (sceneIndex: number): Promise<boolean> => {
-    const proj = projectRef.current;
-    const sc = proj.scenes[sceneIndex];
-    if (!sc || !sc.dialogue.trim()) return false;
+  // Generate voice audio for a single scene via Gemini TTS
+  const generateVoiceForScene = useCallback(
+    async (sceneIndex: number, inBatch = false): Promise<{ ok: boolean; rateLimited?: boolean }> => {
+      const proj = projectRef.current;
+      const sc = proj.scenes[sceneIndex];
+      if (!sc || !sc.dialogue.trim()) return { ok: false };
 
-    setGeneratingVoiceSceneId(sc.id);
-    setVoiceError(null);
-    try {
-      const res = await fetch('/api/generate-voice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          speaker: sc.speaker,
-          text: sc.dialogue,
-          style: sc.voiceStyle,
-          bantuVoice: proj.bantuVoice.voice,
-          babliVoice: proj.babliVoice.voice,
-          bantuStyle: proj.bantuVoice.stylePrompt,
-          babliStyle: proj.babliVoice.stylePrompt,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Voice generation failed.');
+      const sig = getSceneVoiceSignature(sc, proj);
+      setGeneratingVoiceSceneId(sc.id);
+      setVoiceError(null);
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 75_000);
+      try {
+        const res = await fetch('/api/generate-voice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            speaker: sc.speaker,
+            text: sc.dialogue,
+            style: sc.voiceStyle,
+            bantuVoice: proj.bantuVoice.voice,
+            babliVoice: proj.babliVoice.voice,
+            bantuStyle: proj.bantuVoice.stylePrompt,
+            babliStyle: proj.babliVoice.stylePrompt,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          const err = new Error(data.error || 'Voice generation failed.') as Error & { status?: number };
+          err.status = res.status;
+          throw err;
+        }
+
+        const engine = audioEngineRef.current;
+        if (!engine) throw new Error('Audio engine not ready.');
+        const buffer = await engine.decodeBase64Audio(data.audioBase64);
+        audioBuffersRef.current.set(sc.id, buffer);
+        const baseRate = sc.speaker === 'babli' ? proj.babliVoice.pitchHint : proj.bantuVoice.pitchHint;
+        const rate = Math.min(1.22, baseRate * 1.06);
+        const syncedDuration = Math.max(2.0, Number((buffer.duration / rate + 0.25).toFixed(2)));
+
+        void setCachedVoiceAudio(sig, {
+          audioBase64: data.audioBase64,
+          audioMimeType: data.mimeType || 'audio/wav',
+          audioDurationSec: syncedDuration,
+        });
+
+        setProject((prev) => ({
+          ...prev,
+          scenes: prev.scenes.map((item) =>
+            item.id === sc.id
+              ? {
+                  ...item,
+                  audioBase64: data.audioBase64,
+                  audioMimeType: data.mimeType || 'audio/wav',
+                  audioDurationSec: syncedDuration,
+                  voiceSignature: sig,
+                }
+              : item,
+          ),
+          updatedAt: new Date().toISOString(),
+        }));
+
+        // Play preview immediately when triggered individually
+        if (!playbackStateRef.current.isPlaying && !inBatch) {
+          engine.playVoiceBuffer(buffer, sc.speaker, rate);
+        }
+        return { ok: true };
+      } catch (err) {
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? Number((err as { status?: unknown }).status)
+            : 0;
+        const msg = isAbort
+          ? 'Voice request timed out — please retry.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not generate voice.';
+        const rateLimited = status === 429 || /rate limit|429|quota/i.test(msg);
+        if (rateLimited) {
+          if (!inBatch && !playbackStateRef.current.isPlaying) {
+            const rate = sc.speaker === 'babli' ? proj.babliVoice.pitchHint : proj.bantuVoice.pitchHint;
+            audioEngineRef.current?.speakFallback(sc.dialogue, sc.speaker, rate);
+          }
+          setVoiceError('Cloud TTS quota reached — Infinite Live Indian Voice is active for playback.');
+        } else {
+          setVoiceError(msg);
+        }
+        return { ok: false, rateLimited };
+      } finally {
+        window.clearTimeout(timeoutId);
+        setGeneratingVoiceSceneId(null);
       }
-
-      const engine = audioEngineRef.current;
-      if (!engine) throw new Error('Audio engine not ready.');
-      const buffer = await engine.decodeBase64Audio(data.audioBase64);
-      audioBuffersRef.current.set(sc.id, buffer);
-      const rate = sc.speaker === 'babli' ? proj.babliVoice.pitchHint : proj.bantuVoice.pitchHint;
-      const syncedDuration = Math.max(2.0, Number((buffer.duration / rate + 0.25).toFixed(2)));
-
-      setProject((prev) => ({
-        ...prev,
-        scenes: prev.scenes.map((item) =>
-          item.id === sc.id
-            ? {
-                ...item,
-                audioBase64: data.audioBase64,
-                audioMimeType: data.mimeType || 'audio/wav',
-                audioDurationSec: syncedDuration,
-              }
-            : item,
-        ),
-        updatedAt: new Date().toISOString(),
-      }));
-
-      // Play preview immediately when triggered individually
-      if (!playbackStateRef.current.isPlaying && !isBatchGeneratingVoices) {
-        engine.playVoiceBuffer(buffer, sc.speaker, rate);
-      }
-      return true;
-    } catch (err) {
-      setVoiceError(err instanceof Error ? err.message : 'Could not generate voice.');
-      return false;
-    } finally {
-      setGeneratingVoiceSceneId(null);
-    }
-  }, [isBatchGeneratingVoices]);
+    },
+    [],
+  );
 
   const handleGenerateAllVoices = async () => {
     stopPlayback();
+    const proj = projectRef.current;
+    const total = proj.scenes.length;
     setIsBatchGeneratingVoices(true);
     setVoiceError(null);
-    const total = project.scenes.length;
     setBatchProgress({ done: 0, total });
 
+    let succeeded = 0;
+    let failed = 0;
     for (let i = 0; i < total; i++) {
-      await generateVoiceForScene(i);
+      const sc = projectRef.current.scenes[i];
+      if (!sc || !sc.dialogue.trim()) {
+        setBatchProgress({ done: i + 1, total });
+        continue;
+      }
+      const sig = getSceneVoiceSignature(sc, projectRef.current);
+      const hasDecoded = audioBuffersRef.current.has(sc.id);
+      // Only skip scenes that have BOTH up-to-date signature AND a decoded playable AudioBuffer
+      if (sc.audioBase64 && sc.voiceSignature === sig && hasDecoded) {
+        succeeded += 1;
+        setBatchProgress({ done: i + 1, total });
+        continue;
+      }
+      const result = await generateVoiceForScene(i, true);
+      if (result.ok) {
+        succeeded += 1;
+      } else {
+        failed += 1;
+      }
       setBatchProgress({ done: i + 1, total });
+      if (!result.ok && result.rateLimited) {
+        break;
+      }
+    }
+    if (failed > 0 && succeeded > 0) {
+      setVoiceError((prev) => prev || `Generated ${succeeded}/${total} scene voices (${failed} failed). Try again for remaining scenes.`);
     }
     setIsBatchGeneratingVoices(false);
   };
@@ -544,12 +778,22 @@ export default function App() {
   const handleAuditionVoice = async (speaker: 'bantu' | 'babli') => {
     setAuditioningSpeaker(speaker);
     setVoiceError(null);
+    const profile = speaker === 'bantu' ? project.bantuVoice : project.babliVoice;
+    const sampleText =
+      speaker === 'bantu'
+        ? 'Arre bhabi sa! <laugh> Mharo dimaag toh bilkul rocket jaisa chaale hai, bataau aaj ka naya jugaad?'
+        : '<gasp> Hey Bhagwan Bantu bhaiyaa! Ruk jaao warna poora mohalla has-has ke lot jaayega! <laugh>';
     try {
-      const sampleText =
-        speaker === 'bantu'
-          ? 'Arre bhabi sa! <laugh> Mharo dimaag toh bilkul rocket jaisa chaale hai, bataau aaj ka naya jugaad?'
-          : '<gasp> Hey Bhagwan Bantu bhaiyaa! Ruk jaao warna poora mohalla has-has ke lot jaayega! <laugh>';
-      const profile = speaker === 'bantu' ? project.bantuVoice : project.babliVoice;
+      const cacheKey = `${speaker}|${profile.voice}|${profile.stylePrompt.trim()}`;
+      const engine = audioEngineRef.current;
+      if (!engine) return;
+
+      const cachedBuf = auditionCacheRef.current.get(cacheKey);
+      if (cachedBuf) {
+        engine.playVoiceBuffer(cachedBuf, speaker, profile.pitchHint);
+        return;
+      }
+
       const res = await fetch('/api/generate-voice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -565,12 +809,17 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Voice audition failed.');
-      const engine = audioEngineRef.current;
-      if (!engine) return;
       const buffer = await engine.decodeBase64Audio(data.audioBase64);
+      auditionCacheRef.current.set(cacheKey, buffer);
       engine.playVoiceBuffer(buffer, speaker, profile.pitchHint);
     } catch (err) {
-      setVoiceError(err instanceof Error ? err.message : 'Voice audition failed.');
+      const msg = err instanceof Error ? err.message : 'Voice audition failed.';
+      audioEngineRef.current?.speakFallback(sampleText, speaker, profile.pitchHint);
+      setVoiceError(
+        /rate limit|429|quota/i.test(msg)
+          ? 'Cloud TTS quota reached — playing Infinite Live Indian Voice audition!'
+          : msg,
+      );
     } finally {
       setAuditioningSpeaker(null);
     }
@@ -586,6 +835,18 @@ export default function App() {
         }
         return { ...sc, ...patch };
       }),
+      updatedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleApplyBackdropToAll = (customBackdrop: CustomBackdropConfig | undefined, baseBackdrop?: BackdropId) => {
+    setProject((prev) => ({
+      ...prev,
+      scenes: prev.scenes.map((sc) => ({
+        ...sc,
+        backdrop: baseBackdrop ?? sc.backdrop,
+        customBackdrop: customBackdrop ? { ...customBackdrop } : undefined,
+      })),
       updatedAt: new Date().toISOString(),
     }));
   };
@@ -733,22 +994,121 @@ export default function App() {
     setExportStatus('Saved OMEGA manifest JSON.');
   };
 
-  // Real WebM video recording (Canvas + synced Web Audio!)
-  const handleExportVideo = () => {
+  const handleCancelExport = useCallback(() => {
+    if (exportAbortRef.current) {
+      exportAbortRef.current.abort();
+      exportAbortRef.current = null;
+    }
+    if (stopExportRef.current) {
+      stopExportRef.current();
+    }
+  }, []);
+
+  // Zero-dropped-frame offline MP4/WebM export via WebCodecs + OfflineAudioContext!
+  // Falls back cleanly to lightweight hardware-friendly MediaRecorder only when WebCodecs is unavailable.
+  const handleExportVideo = async () => {
     const canvas = canvasRef.current;
     const engine = audioEngineRef.current;
     if (!canvas || !engine || isExporting) return;
 
+    stopPlayback();
+    setActiveTab('export');
+    const proj = projectRef.current;
+    const unbakedCount = proj.scenes.filter((s) => !audioBuffersRef.current.has(s.id)).length;
+    setIsExporting(true);
+    setExportProgress(0);
+
+    const downloadBlob = (blob: Blob, ext: string) => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${proj.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.${ext}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+
+    // Primary path: Offline frame-by-frame WebCodecs (ZERO dropped frames, silky 30/60fps!)
+    if (isWebCodecsExportSupported()) {
+      const abortController = new AbortController();
+      exportAbortRef.current = abortController;
+      const dims = getExportDimensions(exportQuality);
+      setExportStatus(
+        unbakedCount > 0
+          ? `Fast-rendering ${dims.width}×${dims.height} @ ${exportFps}fps (${unbakedCount} scene(s) lack baked WAV voice; music & SFX included)...`
+          : `Fast-rendering ${dims.width}×${dims.height} @ ${exportFps}fps offline MP4...`,
+      );
+      try {
+        const result = await exportReelOffline({
+          project: proj,
+          assets: assetsRef.current,
+          mix: mixRef.current,
+          voiceBuffers: audioBuffersRef.current,
+          getEntryLeadInSec: getSceneEntryLeadInSec,
+          fps: exportFps,
+          quality: exportQuality,
+          signal: abortController.signal,
+          onProgress: (pct, status) => {
+            setExportProgress(pct);
+            setExportStatus(status);
+          },
+        });
+        downloadBlob(result.blob, result.ext);
+        setIsExporting(false);
+        setExportProgress(1);
+        setExportStatus(
+          `Downloaded ${(result.blob.size / (1024 * 1024)).toFixed(1)} MB ${result.ext.toUpperCase()} · ${result.codecLabel} · ${result.frameCount} exact frames (0 dropped)!`,
+        );
+        exportAbortRef.current = null;
+        return;
+      } catch (err) {
+        exportAbortRef.current = null;
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setIsExporting(false);
+          setExportProgress(0);
+          setExportStatus('Export cancelled.');
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg !== 'WEBCODECS_UNSUPPORTED') {
+          console.warn('Offline WebCodecs export failed, falling back to lightweight MediaRecorder:', err);
+        }
+      }
+    }
+
+    // Fallback path: Lightweight hardware-friendly real-time MediaRecorder (avoids heavy software VP9)
     if (typeof MediaRecorder === 'undefined') {
-      setExportStatus('Video recording is not supported in this browser. Try Chrome or Edge.');
+      setIsExporting(false);
+      setExportStatus('Video export is not supported in this browser. Try Chrome or Edge.');
       return;
     }
 
-    stopPlayback();
-    setActiveTab('export');
-    setIsExporting(true);
-    setExportProgress(0);
-    setExportStatus('Recording vertical 9:16 reel with voices and sound effects...');
+    setExportStatus(
+      unbakedCount > 0
+        ? `Fallback recording 1080×1920 @ 30fps (${unbakedCount} scene(s) lack baked WAV voice)...`
+        : 'Fallback recording 1080×1920 @ 30fps (lightweight hardware-friendly codec)...',
+    );
+
+    await engine.ensureResumed();
+    jumpToScene(0, false);
+    const firstCtx = canvas.getContext('2d');
+    if (firstCtx) {
+      const leadIn0 = getSceneEntryLeadInSec(0, proj.scenes, mixRef.current.entryMusicEnabled !== false);
+      renderFrame({
+        ctx: firstCtx,
+        project: proj,
+        sceneIndex: 0,
+        sceneLocalTime: 0,
+        globalTime: 0,
+        idleTime: 0,
+        voiceAmplitude: 0,
+        isPlaying: true,
+        entryLeadInSec: leadIn0,
+        activeFallbackSpeaker: null,
+        exportSmooth: true,
+        assets: assetsRef.current,
+        mix: { ...mixRef.current, showSafeZone: false },
+      });
+    }
 
     const canvasStream = canvas.captureStream(30);
     const audioStream = engine.getStream();
@@ -757,9 +1117,27 @@ export default function App() {
       ...(audioStream ? audioStream.getAudioTracks() : []),
     ]);
 
-    const preferredTypes = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    const preferredTypes = [
+      'video/webm;codecs=h264,opus',
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/webm;codecs=vp8,opus',
+      'video/mp4',
+      'video/webm',
+    ];
     const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
-    const recorder = new MediaRecorder(combined, mimeType ? { mimeType, videoBitsPerSecond: 4_500_000 } : undefined);
+    const isMp4 = mimeType.includes('mp4');
+    const recorderOptions: MediaRecorderOptions = {
+      videoBitsPerSecond: exportQuality === 'ultra' ? 8_000_000 : exportQuality === 'standard' ? 4_500_000 : 6_000_000,
+      audioBitsPerSecond: 160_000,
+      ...(mimeType ? { mimeType } : {}),
+    };
+
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(combined, recorderOptions);
+    } catch {
+      recorder = new MediaRecorder(combined);
+    }
     const chunks: BlobPart[] = [];
 
     recorder.ondataavailable = (ev) => {
@@ -767,20 +1145,18 @@ export default function App() {
     };
 
     recorder.onstop = () => {
+      canvasStream.getTracks().forEach((tr) => tr.stop());
       const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${projectRef.current.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.webm`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const ext = isMp4 ? 'mp4' : 'webm';
+      downloadBlob(blob, ext);
 
       playbackStateRef.current.exporting = false;
+      playbackStateRef.current.exportFinishing = false;
       playbackStateRef.current.isPlaying = false;
       setIsPlaying(false);
       setIsExporting(false);
       setExportProgress(1);
-      setExportStatus(`Video downloaded (${(blob.size / (1024 * 1024)).toFixed(1)} MB WebM).`);
+      setExportStatus(`Video downloaded (${(blob.size / (1024 * 1024)).toFixed(1)} MB ${ext.toUpperCase()} · 1080×1920 @ 30fps).`);
       engine.stopVoice();
       engine.stopFolkGroove();
     };
@@ -792,20 +1168,22 @@ export default function App() {
       stopExportRef.current = null;
     };
 
-    // Rewind & start recording
-    jumpToScene(0, false);
+    const startAudio = engine.getCurrentTime();
     playbackStateRef.current.exporting = true;
+    playbackStateRef.current.exportFinishing = false;
+    playbackStateRef.current.exportReelStartAudio = startAudio;
+    playbackStateRef.current.exportSceneStartAudio = startAudio;
+    playbackStateRef.current.exportFinishEndAudio = 0;
     playbackStateRef.current.isPlaying = true;
     playbackStateRef.current.lastFrameTs = 0;
     playbackStateRef.current.triggeredSceneAudio = 0;
     setIsPlaying(true);
 
-    engine.ensureContext();
+    recorder.start(1000);
     triggerSceneAudio(0);
     if (mixRef.current.musicEnabled && !mixRef.current.muted) {
       engine.startFolkGroove();
     }
-    recorder.start(250);
   };
 
   // localStorage Draft Saving (strips heavy base64 audio to stay comfortably within quota)
@@ -852,11 +1230,14 @@ export default function App() {
     const sc = proj.scenes[index];
     const engine = audioEngineRef.current;
     if (!sc || !engine) return;
+    const baseRate = sc.speaker === 'babli' ? proj.babliVoice.pitchHint : proj.bantuVoice.pitchHint;
+    const rate = Math.min(1.22, baseRate * 1.06);
     const buf = audioBuffersRef.current.get(sc.id);
     if (buf) {
-      const rate = sc.speaker === 'babli' ? proj.babliVoice.pitchHint : proj.bantuVoice.pitchHint;
       engine.ensureContext();
       engine.playVoiceBuffer(buf, sc.speaker, rate);
+    } else {
+      engine.speakFallback(sc.dialogue, sc.speaker, baseRate);
     }
   }, []);
 
@@ -940,6 +1321,20 @@ export default function App() {
     [activeSceneIndex],
   );
 
+  const playFinalShowdown = useCallback(() => {
+    const lastIdx = Math.max(0, projectRef.current.scenes.length - 1);
+    audioEngineRef.current?.ensureContext();
+    jumpToScene(lastIdx, true);
+    playbackStateRef.current.isPlaying = true;
+    playbackStateRef.current.lastFrameTs = 0;
+    playbackStateRef.current.triggeredSceneAudio = lastIdx;
+    setIsPlaying(true);
+    if (mixRef.current.musicEnabled && !mixRef.current.muted) {
+      audioEngineRef.current?.startFolkGroove();
+    }
+    audioEngineRef.current?.playSfx('tada', 'both');
+  }, [jumpToScene]);
+
   const activeScene = project.scenes[activeSceneIndex];
 
   return (
@@ -955,6 +1350,7 @@ export default function App() {
             [
               { id: 'script', label: 'Script' },
               { id: 'scenes', label: 'Scenes' },
+              { id: 'backgrounds', label: 'Backgrounds' },
               { id: 'voices', label: 'Voices' },
               { id: 'export', label: 'Export' },
             ] as const
@@ -981,7 +1377,7 @@ export default function App() {
           className="flex items-center gap-2 rounded-lg bg-[#E09F3E] px-4 py-2 text-xs font-semibold text-[#16120D] transition-colors hover:bg-[#EEB358] disabled:opacity-60 whitespace-nowrap shrink-0"
         >
           <Video className="h-3.5 w-3.5" />
-          <span>{isExporting ? `Recording ${Math.round(exportProgress * 100)}%` : 'Export Video'}</span>
+          <span>{isExporting ? `Exporting ${Math.round(exportProgress * 100)}%` : 'Export Video'}</span>
         </button>
       </header>
 
@@ -1100,7 +1496,7 @@ export default function App() {
             {activeScene && (
               <div className="space-y-2.5 pt-0.5">
                 <p className="text-center text-xs text-[#8A8177]">
-                  Scene {activeSceneIndex + 1} of {project.scenes.length} · {activeScene.speaker === 'bantu' ? 'Bantu Bhaiyaa' : activeScene.speaker === 'babli' ? 'Babli Bhabi' : 'Both'} · {activeScene.audioBase64 ? 'Voice ready' : 'Silent timing preview'}
+                  Scene {activeSceneIndex + 1} of {project.scenes.length} · {activeScene.speaker === 'bantu' ? 'Bantu Bhaiyaa' : activeScene.speaker === 'babli' ? 'Babli Bhabi' : 'Both'} · {activeScene.audioBase64 ? 'WAV voice ready' : 'Infinite Live Indian Voice'}
                 </p>
                 {/* Live Quick Reaction Strip */}
                 <div className="flex flex-wrap items-center justify-center gap-1.5">
@@ -1123,6 +1519,13 @@ export default function App() {
                       {rx.label}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    onClick={playFinalShowdown}
+                    className="rounded-md border border-[#E09F3E]/55 bg-[#E09F3E]/15 px-2.5 py-1 text-[11px] font-semibold text-[#FFE8A3] transition-colors hover:bg-[#E09F3E]/25 whitespace-nowrap"
+                  >
+                    Final Showdown
+                  </button>
                 </div>
               </div>
             )}
@@ -1132,11 +1535,12 @@ export default function App() {
         {/* Right Zone: Control & Director Deck (~42%) */}
         <aside className="flex flex-col bg-[#18161B] lg:col-span-5 lg:h-[calc(100vh-65px)]">
           {/* Segmented workspace tabs (shown prominently on mobile too) */}
-          <div className="grid grid-cols-4 gap-1 border-b border-white/[0.08] bg-[#141216] p-1.5">
+          <div className="grid grid-cols-5 gap-1 border-b border-white/[0.08] bg-[#141216] p-1.5">
             {(
               [
                 { id: 'script', label: 'Script' },
                 { id: 'scenes', label: 'Scenes' },
+                { id: 'backgrounds', label: 'Stage' },
                 { id: 'voices', label: 'Voices' },
                 { id: 'export', label: 'Export' },
               ] as const
@@ -1184,6 +1588,16 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'backgrounds' && (
+              <BackgroundDesignerPanel
+                scenes={project.scenes}
+                activeSceneIndex={activeSceneIndex}
+                onSelectScene={(idx) => jumpToScene(idx, false)}
+                onUpdateScene={handleUpdateScene}
+                onApplyBackdropToAll={handleApplyBackdropToAll}
+              />
+            )}
+
             {activeTab === 'voices' && (
               <VoicesPanel
                 project={project}
@@ -1196,6 +1610,10 @@ export default function App() {
                 onUpdateMix={(patch) => setMix((prev) => ({ ...prev, ...patch }))}
                 onAuditionVoice={handleAuditionVoice}
                 onGenerateAllVoices={handleGenerateAllVoices}
+                onPreviewEntryMusic={(who) => {
+                  audioEngineRef.current?.ensureContext();
+                  audioEngineRef.current?.playEntryBgMusic(who);
+                }}
               />
             )}
 
@@ -1207,7 +1625,12 @@ export default function App() {
                 isExporting={isExporting}
                 exportProgress={exportProgress}
                 exportStatus={exportStatus}
+                exportQuality={exportQuality}
+                onChangeExportQuality={setExportQuality}
+                exportFps={exportFps}
+                onChangeExportFps={setExportFps}
                 onExportVideo={handleExportVideo}
+                onCancelExport={handleCancelExport}
                 onExportContactSheet={handleExportContactSheet}
                 onExportManifest={handleExportManifest}
                 onExportEditableJson={handleExportEditableJson}

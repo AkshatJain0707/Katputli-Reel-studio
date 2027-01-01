@@ -20,6 +20,7 @@ interface VoicesPanelProps {
   onUpdateMix: (patch: Partial<AudioMixSettings>) => void;
   onAuditionVoice: (speaker: 'bantu' | 'babli') => void;
   onGenerateAllVoices: () => void;
+  onPreviewEntryMusic?: (who: 'bantu' | 'babli' | 'grand') => void;
 }
 
 export function VoicesPanel({
@@ -33,6 +34,7 @@ export function VoicesPanel({
   onUpdateMix,
   onAuditionVoice,
   onGenerateAllVoices,
+  onPreviewEntryMusic,
 }: VoicesPanelProps) {
   const voicedCount = project.scenes.filter((s) => Boolean(s.audioBase64)).length;
 
@@ -262,7 +264,7 @@ export function VoicesPanel({
                   onChange={(e) => onUpdateMix({ musicEnabled: e.target.checked })}
                   className="accent-[#E09F3E]"
                 />
-                <span>Rajasthani dholak groove bed</span>
+                <span>Rajasthani dholak groove bed (auto-ducks under voice)</span>
               </label>
               <span className="font-mono tabular-nums text-[#E09F3E]">{Math.round(mix.musicVolume * 100)}%</span>
             </div>
@@ -276,6 +278,54 @@ export function VoicesPanel({
               onChange={(e) => onUpdateMix({ musicVolume: Number(e.target.value) })}
               className="w-full accent-[#E09F3E] disabled:opacity-40"
             />
+          </div>
+
+          <div className="space-y-1.5 rounded-lg border border-white/[0.08] bg-[#141216] p-3">
+            <div className="flex items-center justify-between text-xs">
+              <label className="flex items-center gap-2 text-[#E7DFD5]">
+                <input
+                  type="checkbox"
+                  checked={mix.entryMusicEnabled !== false}
+                  onChange={(e) => onUpdateMix({ entryMusicEnabled: e.target.checked })}
+                  className="accent-[#E09F3E]"
+                />
+                <span>Entry BG Music (dholak + shehnai fanfare)</span>
+              </label>
+              <span className="font-mono tabular-nums text-[#E09F3E]">
+                {Math.round((mix.entryMusicVolume ?? 0.42) * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={0.9}
+              step={0.02}
+              disabled={mix.entryMusicEnabled === false}
+              value={mix.entryMusicVolume ?? 0.42}
+              onChange={(e) => onUpdateMix({ entryMusicVolume: Number(e.target.value) })}
+              className="w-full accent-[#E09F3E] disabled:opacity-40"
+            />
+            {onPreviewEntryMusic && (
+              <div className="flex items-center gap-1.5 pt-1">
+                {(
+                  [
+                    { id: 'bantu', label: 'Bantu Entry' },
+                    { id: 'babli', label: 'Babli Entry' },
+                    { id: 'grand', label: 'Grand Intro' },
+                  ] as const
+                ).map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    onClick={() => onPreviewEntryMusic(e.id)}
+                    className="flex flex-1 items-center justify-center gap-1 rounded border border-white/10 bg-white/[0.04] py-1.5 text-[10px] font-medium text-[#E7DFD5] transition-colors hover:border-[#E09F3E]/60 hover:text-[#FFE8A3]"
+                  >
+                    <Play className="h-2.5 w-2.5" />
+                    <span>{e.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

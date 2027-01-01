@@ -104,7 +104,7 @@ export function drawExpressionFx(
     drawSweatDrop(ctx, -cw * 0.25, foreheadY - 6 + ((t * 36 + 18) % 34), 0.85 * eScale);
     ctx.save();
     ctx.translate(cw * 0.32, crownY + 34 + bounce * 0.7);
-    const popS = 1 + Math.sin(t * 22) * (energy === 'hyper' ? 0.16 : 0.05);
+    const popS = 1 + Math.sin(t * 22) * (energy === 'hyper' ? 0.18 : 0.07);
     ctx.scale(popS * eScale, popS * eScale);
     ctx.rotate(0.14 + Math.sin(t * 18) * 0.06);
     ctx.font = '900 102px "Fraunces", serif';
@@ -115,6 +115,20 @@ export function drawExpressionFx(
     ctx.strokeText('!!', 0, 0);
     ctx.fillText('!!', 0, 0);
     ctx.restore();
+
+    if (energy !== 'calm') {
+      ctx.save();
+      ctx.translate(-cw * 0.34, crownY + 62 - bounce * 0.5);
+      ctx.rotate(-0.18);
+      ctx.font = '900 38px "Fraunces", serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = '#1A1110';
+      ctx.lineWidth = 8;
+      ctx.strokeText('ARRE?!', 0, 0);
+      ctx.fillStyle = '#FFE066';
+      ctx.fillText('ARRE?!', 0, 0);
+      ctx.restore();
+    }
   } else if (expression === 'confused') {
     ctx.textAlign = 'center';
     const symbols = [
@@ -135,6 +149,11 @@ export function drawExpressionFx(
       ctx.fillText(s.txt, 0, 0);
       ctx.restore();
     });
+    // Dizzy orbiting cartoon stars above head!
+    for (let d = 0; d < 3; d++) {
+      const da = t * 5.2 + (d * Math.PI * 2) / 3;
+      drawStar(ctx, Math.cos(da) * cw * 0.24, crownY + 8 + Math.sin(da) * 14, 15 * eScale, 6, t * 4 + d, '#FFE066', '#2A1810');
+    }
   } else if (expression === 'rofl') {
     // Pressurized comic laugh tears spraying left/right
     const tearPhase = (t * (energy === 'hyper' ? 3.8 : 2.6)) % 1;
@@ -156,20 +175,21 @@ export function drawExpressionFx(
       }
       ctx.restore();
     });
-    if (energy === 'hyper') {
-      // Bouncing comic "HA!" pops!
-      ['HA!', 'HEE!'].forEach((word, i) => {
-        const p = (t * 2.2 + i * 0.5) % 1;
+    if (energy !== 'calm') {
+      // Bouncing comic "HAHA!" / "LOL!" pops!
+      ['HAHA!', 'HEHE!', 'LOL!'].forEach((word, i) => {
+        const p = (t * (energy === 'hyper' ? 2.6 : 1.8) + i * 0.34) % 1;
+        const lane = i === 0 ? -1 : i === 1 ? 1 : -0.25;
         ctx.save();
-        ctx.globalAlpha = intensity * (1 - p * 0.7);
-        ctx.translate((i === 0 ? -1 : 1) * (cw * 0.36 + p * 38), crownY + 46 - p * 68);
-        ctx.rotate((i === 0 ? -0.22 : 0.22) + Math.sin(t * 14) * 0.08);
-        ctx.font = '900 44px "Fraunces", serif';
+        ctx.globalAlpha = intensity * (1 - p * 0.68);
+        ctx.translate(lane * (cw * 0.35 + p * 42), crownY + 46 - p * 82);
+        ctx.rotate((i % 2 === 0 ? -0.22 : 0.22) + Math.sin(t * 14) * 0.08);
+        ctx.font = `900 ${energy === 'hyper' ? 46 : 36}px "Fraunces", serif`;
         ctx.textAlign = 'center';
         ctx.strokeStyle = '#1A1110';
         ctx.lineWidth = 8;
         ctx.strokeText(word, 0, 0);
-        ctx.fillStyle = i === 0 ? '#FFD166' : '#FF758F';
+        ctx.fillStyle = i === 0 ? '#FFD166' : i === 1 ? '#FF758F' : '#38BDF8';
         ctx.fillText(word, 0, 0);
         ctx.restore();
       });
@@ -239,10 +259,10 @@ export function drawExpressionFx(
         ctx.fill();
       }
     });
-    // Throbbing anime vein pop mark
+    // Throbbing anime vein pop mark cleanly framed outside crown
     ctx.save();
-    ctx.translate(cw * 0.2, foreheadY - 12);
-    const sc = (0.94 + Math.sin(t * 22) * 0.22) * eScale;
+    ctx.translate(cw * 0.28, crownY + 42);
+    const sc = (0.94 + Math.sin(t * 22) * 0.2) * eScale;
     ctx.scale(sc, sc);
     ctx.strokeStyle = '#EF233C';
     ctx.lineWidth = 9;
@@ -259,6 +279,19 @@ export function drawExpressionFx(
       ctx.stroke();
     });
     ctx.restore();
+    if (energy !== 'calm') {
+      ctx.save();
+      ctx.translate(-cw * 0.34, crownY + 46 + bounce * 0.6);
+      ctx.rotate(-0.18 + Math.sin(t * 15) * 0.06);
+      ctx.font = '900 40px "Fraunces", serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = '#1A1110';
+      ctx.lineWidth = 8;
+      ctx.strokeText('BURN!', 0, 0);
+      ctx.fillStyle = '#FF6B35';
+      ctx.fillText('BURN!', 0, 0);
+      ctx.restore();
+    }
   } else if (expression === 'mindblown') {
     const colors = ['#FFD166', '#EF476F', '#06D6A0', '#4CC9F0', '#FFFFFF', '#FF9F1C'];
     const count = energy === 'hyper' ? 18 : 12;
@@ -303,6 +336,20 @@ export function drawExpressionFx(
     drawStar(ctx, cw * 0.33, crownY + 38, (22 + Math.cos(t * 6.5) * 6) * eScale, 7, -t * 2.6, '#FFF3C4', '#2B1B0E');
     if (expression === 'shy_smug' || energy === 'hyper') {
       drawStar(ctx, cw * 0.25, eyeY - 44, 20 * eScale, 6, t * 3.4, '#FFFFFF', '#2B1B0E');
+    }
+    if (energy !== 'calm') {
+      ctx.save();
+      ctx.translate(cw * 0.32, crownY + 78 + Math.sin(t * 8) * 6);
+      ctx.rotate(0.16);
+      ctx.font = '900 32px "Fraunces", serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = '#1A1110';
+      ctx.lineWidth = 7.5;
+      const badge = expression === 'starry_eyes' ? 'WAH!' : 'OHO!';
+      ctx.strokeText(badge, 0, 0);
+      ctx.fillStyle = expression === 'starry_eyes' ? '#4CC9F0' : '#FFD166';
+      ctx.fillText(badge, 0, 0);
+      ctx.restore();
     }
   } else if (expression === 'side_eye') {
     drawSweatDrop(ctx, -cw * 0.24, foreheadY + 10 + Math.sin(t * 3.2) * 5, 0.95);

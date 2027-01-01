@@ -10,7 +10,7 @@ import { resolveLiveExpressions } from './dialogueExpression.ts';
 import { drawExpressionFx } from './expressions.ts';
 import { drawEducationalInfographic } from './infographics.ts';
 import { drawStageProp } from './props.ts';
-import { solveSkeletalPose } from './skeletalPose.ts';
+import { blendSkeletalPose, solveSkeletalPose } from './skeletalPose.ts';
 import { drawSkeletalPuppet } from './skeletalPuppet.ts';
 import {
   clamp01,
@@ -23,6 +23,25 @@ import {
 } from './math.ts';
 
 const conceptImgCache = new Map<string, HTMLImageElement>();
+let vignetteCache: { w: number; h: number; canvas: HTMLCanvasElement } | null = null;
+function getVignetteCanvas(w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (vignetteCache && vignetteCache.w === w && vignetteCache.h === h) {
+    return vignetteCache.canvas;
+  }
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const vctx = c.getContext('2d');
+  if (!vctx) return null;
+  const vig = vctx.createRadialGradient(w / 2, h / 2, w * 0.36, w / 2, h / 2, h * 0.68);
+  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  vig.addColorStop(1, 'rgba(10, 6, 8, 0.44)');
+  vctx.fillStyle = vig;
+  vctx.fillRect(0, 0, w, h);
+  vignetteCache = { w, h, canvas: c };
+  return c;
+}
 function getConceptImage(url?: string): HTMLImageElement | null {
   if (!url) return null;
   let img = conceptImgCache.get(url);
@@ -49,6 +68,9 @@ export interface RenderFrameInput {
   idleTime?: number;
   voiceAmplitude: number;
   isPlaying: boolean;
+  entryLeadInSec?: number;
+  activeFallbackSpeaker?: 'bantu' | 'babli' | null;
+  exportSmooth?: boolean;
   assets: StageAssets;
   mix: AudioMixSettings;
 }
@@ -64,8 +86,9 @@ function drawImpactDust(
   const p = (t % 1.1) / 1.1;
   if (p > 0.65) return;
   const u = p / 0.65;
+  const fade = Math.sin(clamp01(u / 0.2) * (Math.PI / 2)) * Math.pow(1 - u, 1.45);
   ctx.save();
-  ctx.fillStyle = `rgba(255, 232, 185, ${0.46 * (1 - u)})`;
+  ctx.fillStyle = `rgba(255, 232, 185, ${(0.44 * fade).toFixed(3)})`;
   [-1, 1].forEach((side) => {
     for (let i = 0; i < 3; i++) {
       const dx = side * (60 + u * (110 + i * 38));
@@ -79,6 +102,31 @@ function drawImpactDust(
   ctx.restore();
 }
 
+function drawSlideSkidStreaks(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  floorY: number,
+  fromSide: -1 | 1,
+  t: number,
+) {
+  if (t >= 0.92) return;
+  const fade = Math.max(0, 1 - t / 0.92);
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 6; i++) {
+    const len = (95 + i * 32) * fade;
+    const sx = x + fromSide * (50 + i * 18);
+    const sy = floorY - 26 - (i % 3) * 18;
+    ctx.strokeStyle = i % 2 === 0 ? `rgba(255, 224, 102, ${0.72 * fade})` : `rgba(255, 255, 255, ${0.58 * fade})`;
+    ctx.lineWidth = Math.max(2, 6 - (i % 3) * 1.4);
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + fromSide * len, sy);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function computeCamera(
   shot: CameraShotId,
   t: number,
@@ -87,70 +135,70 @@ function computeCamera(
 ): { zoom: number; panX: number; panY: number; rot: number; speedLines: number } {
   const u = clamp01(t / Math.max(0.1, dur));
   const ease = easeInOutCubic(u);
-  const punch = easeOutBack(clamp01(t / 0.38));
+  const punch = easeOutBack(clamp01(t / 0.34));
 
   let shakeX = 0;
   let shakeY = 0;
-  if (scene.sfx !== 'none' && t < 0.22 && (scene.energy === 'hyper' || scene.sfx === 'dhol_hit' || scene.sfx === 'record_scratch')) {
-    const decay = 1 - t / 0.22;
-    shakeX = Math.sin(t * 46) * 7 * decay;
-    shakeY = Math.cos(t * 38) * 5 * decay;
+  if (scene.sfx !== 'none' && t < 0.32 && (scene.energy === 'hyper' || scene.sfx === 'dhol_hit' || scene.sfx === 'record_scratch')) {
+    const env = Math.exp(-t * 9.5) * easeInOutCubic(clamp01(t / 0.045));
+    shakeX = Math.sin(t * 28) * 6.5 * env;
+    shakeY = Math.cos(t * 24) * 4.5 * env;
   }
 
   switch (shot) {
     case 'close_bantu':
       return {
-        zoom: lerp(1.02, 1.1, ease),
-        panX: lerp(18, 42, ease) + shakeX,
+        zoom: lerp(1.03, 1.12, ease),
+        panX: lerp(20, 46, ease) + shakeX,
         panY: lerp(8, 22, ease) + shakeY,
         rot: 0,
         speedLines: 0,
       };
     case 'close_babli':
       return {
-        zoom: lerp(1.02, 1.1, ease),
-        panX: lerp(-18, -42, ease) + shakeX,
+        zoom: lerp(1.03, 1.12, ease),
+        panX: lerp(-20, -46, ease) + shakeX,
         panY: lerp(8, 22, ease) + shakeY,
         rot: 0,
         speedLines: 0,
       };
     case 'dutch_zoom':
       return {
-        zoom: lerp(1.0, 1.07, punch),
+        zoom: lerp(1.0, 1.09, punch),
         panX: shakeX,
         panY: 16 + shakeY,
-        rot: (scene.speaker === 'babli' ? 0.02 : -0.02) * easeOutBack(clamp01(t / 0.4)),
+        rot: (scene.speaker === 'babli' ? 0.028 : -0.028) * easeOutBack(clamp01(t / 0.42)),
         speedLines: 0,
       };
     case 'pan_reveal':
       return {
-        zoom: 1.04,
-        panX: lerp(38, -38, ease) + shakeX,
+        zoom: 1.05,
+        panX: lerp(42, -42, ease) + shakeX,
         panY: 10 + shakeY,
         rot: 0,
         speedLines: 0,
       };
     case 'dramatic_push':
       return {
-        zoom: lerp(1.0, 1.12, ease),
+        zoom: lerp(1.0, 1.15, ease),
         panX: shakeX,
-        panY: lerp(0, 24, ease) + shakeY,
+        panY: lerp(0, 26, ease) + shakeY,
         rot: 0,
         speedLines: 0,
       };
     case 'whip_pan':
       return {
-        zoom: lerp(1.08, 1.02, ease),
-        panX: (1 - punch) * (scene.speaker === 'babli' ? 140 : -140) + shakeX,
+        zoom: lerp(1.1, 1.02, ease),
+        panX: (1 - punch) * (scene.speaker === 'babli' ? 165 : -165) + shakeX,
         panY: 12 + shakeY,
-        rot: (1 - punch) * (scene.speaker === 'babli' ? -0.035 : 0.035),
-        speedLines: t < 0.28 ? (1 - t / 0.28) * 0.45 : 0,
+        rot: (1 - punch) * (scene.speaker === 'babli' ? -0.042 : 0.042),
+        speedLines: t < 0.42 ? Math.sin(clamp01(t / 0.42) * Math.PI) * 0.48 : 0,
       };
     case 'medium':
-      return { zoom: 1.02 + ease * 0.03, panX: shakeX, panY: 8 + shakeY, rot: 0, speedLines: 0 };
+      return { zoom: 1.02 + ease * 0.035, panX: shakeX, panY: 8 + shakeY, rot: 0, speedLines: 0 };
     case 'wide':
     default:
-      return { zoom: 0.99 + ease * 0.02, panX: shakeX, panY: shakeY, rot: 0, speedLines: 0 };
+      return { zoom: 0.99 + ease * 0.025, panX: shakeX, panY: shakeY, rot: 0, speedLines: 0 };
   }
 }
 
@@ -193,14 +241,17 @@ function drawPuppetStrings(
   ctx: CanvasRenderingContext2D,
   anchors: Array<{ x: number; y: number }>,
   topRailY: number,
+  sway = 0,
 ) {
   ctx.save();
   ctx.strokeStyle = 'rgba(255, 244, 214, 0.56)';
   ctx.lineWidth = 2.6;
-  anchors.forEach((pt) => {
+  anchors.forEach((pt, idx) => {
+    const midY = (topRailY + pt.y) * 0.52;
+    const bowX = pt.x - sway * (idx === 0 ? 18 : 28);
     ctx.beginPath();
     ctx.moveTo(pt.x, topRailY);
-    ctx.lineTo(pt.x, pt.y);
+    ctx.quadraticCurveTo(bowX, midY, pt.x, pt.y);
     ctx.stroke();
     ctx.fillStyle = '#E09F3E';
     ctx.beginPath();
@@ -237,6 +288,237 @@ function drawConfettiBurst(
   ctx.restore();
 }
 
+function drawFinalShowdownEffect(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  floorY: number,
+  t: number,
+) {
+  ctx.save();
+
+  // 1. Crossing dual theatrical spotlights (Saffron Gold for Bantu & Electric Rose for Babli)
+  const sweepL = Math.sin(t * 1.9) * 140;
+  const sweepR = -Math.sin(t * 1.9 + 0.8) * 140;
+
+  const drawBeam = (ox: number, tx: number, colorStart: string) => {
+    const grad = ctx.createLinearGradient(ox, 0, tx, floorY + 60);
+    grad.addColorStop(0, colorStart);
+    grad.addColorStop(0.7, colorStart.replace(/[\d.]+\)$/, '0.16)'));
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(ox - 45, -40);
+    ctx.lineTo(ox + 45, -40);
+    ctx.lineTo(tx + 240, floorY + 60);
+    ctx.lineTo(tx - 240, floorY + 60);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  drawBeam(110, w * 0.34 + sweepL, 'rgba(255, 209, 102, 0.34)');
+  drawBeam(w - 110, w * 0.66 + sweepR, 'rgba(255, 93, 143, 0.34)');
+
+  // 2. Repeating Katputli celebratory sky firework bursts
+  const bursts = [
+    { cx: 190, cy: 290, offset: 0, color: '#FFD166' },
+    { cx: w - 190, cy: 330, offset: 0.42, color: '#FF5D8F' },
+    { cx: w * 0.5, cy: 245, offset: 0.72, color: '#38BDF8' },
+  ];
+  bursts.forEach((b) => {
+    const p = (t * 0.85 + b.offset) % 1;
+    const alpha = p < 0.75 ? Math.sin((p / 0.75) * Math.PI) : 0;
+    if (alpha <= 0.04) return;
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.92;
+    ctx.translate(b.cx, b.cy);
+    const rays = 12;
+    for (let r = 0; r < rays; r++) {
+      const a = (r / rays) * Math.PI * 2 + b.offset;
+      const d0 = 18 + p * 42;
+      const d1 = 26 + p * 112;
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = Math.max(2, (1 - p) * 6.5);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * d0, Math.sin(a) * d0);
+      ctx.lineTo(Math.cos(a) * d1, Math.sin(a) * d1);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * d1, Math.sin(a) * d1, Math.max(2, (1 - p) * 5.5), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  });
+
+  // 3. Rising stage golden embers & celebratory bokeh sparkles
+  for (let i = 0; i < 24; i++) {
+    const px = 90 + ((i * 193) % (w - 180)) + Math.sin(t * 2.4 + i) * 26;
+    const py = floorY - (((t * (95 + (i % 4) * 28) + i * 77) % (h * 0.65)));
+    const r = 4 + (i % 3) * 3;
+    const alpha = 0.25 + 0.45 * Math.sin(t * 5 + i);
+    ctx.fillStyle = i % 2 === 0 ? `rgba(255, 224, 102, ${alpha})` : `rgba(255, 117, 160, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 4. Flashing theatre stage footlights along the floor rim
+  const bulbColors = ['#FFD166', '#FF5D8F', '#38BDF8'];
+  for (let i = 0; i < 9; i++) {
+    const bx = 120 + i * ((w - 240) / 8);
+    const by = floorY + 34;
+    const pulse = 0.55 + 0.45 * Math.sin(t * 9 + i * 0.85);
+    const c = bulbColors[i % bulbColors.length];
+    const halo = ctx.createRadialGradient(bx, by, 2, bx, by, 38 * pulse);
+    halo.addColorStop(0, c);
+    halo.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(bx, by, 38 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFDF8';
+    ctx.beginPath();
+    ctx.arc(bx, by, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawShowdownStageClash(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  floorY: number,
+  t: number,
+  winner: 'bantu' | 'babli',
+  bantuAnchorX: number,
+  bantuHeadY: number,
+  babliAnchorX: number,
+  babliHeadY: number,
+) {
+  ctx.save();
+  const midX = w / 2;
+  const midY = floorY - 340;
+  const pulse = 1 + Math.sin(t * 11) * 0.08;
+
+  // 1. Center Comedy Clash lightning arc between Bantu & Babli
+  const sparkGlow = ctx.createRadialGradient(midX, midY, 8, midX, midY, 130 * pulse);
+  sparkGlow.addColorStop(0, 'rgba(255, 232, 120, 0.72)');
+  sparkGlow.addColorStop(0.5, 'rgba(255, 93, 143, 0.34)');
+  sparkGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = sparkGlow;
+  ctx.beginPath();
+  ctx.arc(midX, midY, 130 * pulse, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#FFE066';
+  ctx.lineWidth = 6.5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let arm = -1; arm <= 1; arm += 2) {
+    ctx.beginPath();
+    ctx.moveTo(midX, midY);
+    ctx.lineTo(midX + arm * 52, midY - 22 + Math.sin(t * 24 + arm) * 14);
+    ctx.lineTo(midX + arm * 98, midY + 14 + Math.cos(t * 22) * 12);
+    ctx.lineTo(midX + arm * 142, midY - 12);
+    ctx.stroke();
+  }
+
+  // Spiky mini "VS!" medallion at the center clash
+  ctx.save();
+  ctx.translate(midX, midY);
+  ctx.rotate(Math.sin(t * 6) * 0.12);
+  ctx.scale(pulse, pulse);
+  ctx.beginPath();
+  for (let i = 0; i < 16; i++) {
+    const a = (i * Math.PI) / 8 + t * 1.4;
+    const r = i % 2 === 0 ? 48 : 30;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#FF3B6B';
+  ctx.fill();
+  ctx.strokeStyle = '#1A1110';
+  ctx.lineWidth = 4.5;
+  ctx.stroke();
+  ctx.font = '900 24px "Fraunces", serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#FFE8A3';
+  ctx.fillText('VS!', 0, 2);
+  ctx.restore();
+
+  // 2. Bouncy Golden Winner Crown floating over winner puppet
+  const winX = winner === 'babli' ? babliAnchorX : bantuAnchorX;
+  const winY = (winner === 'babli' ? babliHeadY : bantuHeadY) - 66 + Math.sin(t * 6.8) * 10;
+  ctx.save();
+  ctx.translate(winX, winY);
+  ctx.rotate(Math.sin(t * 4.2) * 0.08);
+  ctx.fillStyle = '#FFD166';
+  ctx.strokeStyle = '#241410';
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.moveTo(-36, 18);
+  ctx.lineTo(-42, -16);
+  ctx.lineTo(-16, 2);
+  ctx.lineTo(0, -26);
+  ctx.lineTo(16, 2);
+  ctx.lineTo(42, -16);
+  ctx.lineTo(36, 18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  [
+    [-42, -16, '#FF5D8F'],
+    [0, -26, '#38BDF8'],
+    [42, -16, '#16A34A'],
+  ].forEach(([jx, jy, jc]) => {
+    ctx.fillStyle = jc as string;
+    ctx.beginPath();
+    ctx.arc(jx as number, jy as number, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
+  ctx.restore();
+
+  // 3. Orbiting comic dizzy/laugh stars over the roasted/humbled puppet
+  const loserX = winner === 'babli' ? bantuAnchorX : babliAnchorX;
+  const loserY = (winner === 'babli' ? bantuHeadY : babliHeadY) - 48;
+  for (let s = 0; s < 3; s++) {
+    const a = t * 4.6 + (s * Math.PI * 2) / 3;
+    const sx = loserX + Math.cos(a) * 52;
+    const sy = loserY + Math.sin(a) * 16;
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(t * 5 + s);
+    ctx.fillStyle = '#FFE066';
+    ctx.strokeStyle = '#241410';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const sa = (k * Math.PI) / 5;
+      const sr = k % 2 === 0 ? 11 : 5;
+      const x = Math.cos(sa) * sr;
+      const y = Math.sin(sa) * sr;
+      if (k === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 function drawComicStamp(
   ctx: CanvasRenderingContext2D,
   stamp: string | undefined,
@@ -247,17 +529,20 @@ function drawComicStamp(
 ) {
   const label = stamp?.trim();
   if (!label) return;
-  if (t < 0.08 || t > Math.min(2.1, sceneDur - 0.2)) return;
-  const pop = easeOutBack(clamp01((t - 0.08) / 0.24));
-  const fade = clamp01((Math.min(2.4, sceneDur - 0.2) - t) / 0.26);
+  const endAt = Math.min(2.4, Math.max(0.7, sceneDur - 0.14));
+  if (t < 0.08 || t > endAt) return;
+  const pop = easeOutBack(clamp01((t - 0.08) / 0.3));
+  const fadeIn = easeInOutCubic(clamp01((t - 0.08) / 0.18));
+  const fadeOut = easeInOutCubic(clamp01((endAt - t) / 0.36));
+  const fade = Math.min(fadeIn, fadeOut);
   const cx = speaker === 'babli' ? w * 0.8 : speaker === 'bantu' ? w * 0.2 : w * 0.5;
-  const cy = 415 + Math.sin(t * 7.5) * 5;
+  const cy = 415 + Math.sin(t * 6.5) * 4.5;
 
   ctx.save();
   ctx.globalAlpha = fade;
   ctx.translate(cx, cy);
-  ctx.rotate((speaker === 'babli' ? -0.18 : 0.16) + Math.sin(t * 14) * 0.035);
-  ctx.scale(pop * 1.06, pop * 1.06);
+  ctx.rotate((speaker === 'babli' ? -0.18 : 0.16) + Math.sin(t * 9) * 0.028);
+  ctx.scale(lerp(0.72, 1.05, pop), lerp(0.72, 1.05, pop));
 
   // Offset comic drop shadow
   const spikes = 14;
@@ -311,34 +596,55 @@ function drawTransitionOverlay(
   h: number,
   t: number,
 ) {
-  if (!transition || transition === 'cut' || t >= 0.42) return;
-  const p = clamp01(t / 0.42);
+  const dur = 0.55;
+  if (!transition || transition === 'cut' || t >= dur) return;
+  const p = clamp01(t / dur);
+  const e = easeInOutCubic(p);
   ctx.save();
 
   if (transition === 'whip_flash') {
-    ctx.fillStyle = `rgba(255, 244, 214, ${(1 - p) * 0.72})`;
+    // Silky bell-curve golden glow (never slams white on frame 0!)
+    const flash = Math.sin(p * Math.PI) * 0.48;
+    ctx.fillStyle = `rgba(255, 240, 200, ${flash.toFixed(3)})`;
     ctx.fillRect(0, 0, w, h);
   } else if (transition === 'iris_wipe') {
-    const maxR = Math.hypot(w, h) * 0.62;
-    const r = lerp(24, maxR, easeInOutCubic(p));
-    ctx.fillStyle = '#111013';
-    ctx.beginPath();
-    ctx.rect(0, 0, w, h);
-    ctx.arc(w / 2, h * 0.48, r, 0, Math.PI * 2, true);
-    ctx.fill();
+    // Soft feathered radial iris reveal
+    const maxR = Math.hypot(w, h) * 0.68;
+    const r = lerp(40, maxR, e);
+    const feather = 180;
+    const grad = ctx.createRadialGradient(w / 2, h * 0.48, Math.max(1, r - feather), w / 2, h * 0.48, r + feather * 0.4);
+    grad.addColorStop(0, 'rgba(17, 16, 19, 0)');
+    grad.addColorStop(1, `rgba(17, 16, 19, ${(1 - e * 0.85).toFixed(3)})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
   } else if (transition === 'gold_shimmer') {
-    const x = lerp(-w * 0.5, w * 1.4, easeInOutCubic(p));
-    const grad = ctx.createLinearGradient(x - 220, 0, x + 220, 0);
+    const x = lerp(-w * 0.55, w * 1.55, e);
+    const grad = ctx.createLinearGradient(x - 320, 0, x + 320, 0);
     grad.addColorStop(0, 'rgba(224,159,62,0)');
-    grad.addColorStop(0.5, `rgba(255,228,150,${0.7 * (1 - p * 0.5)})`);
+    grad.addColorStop(0.5, `rgba(255,228,150,${(0.58 * Math.sin(p * Math.PI)).toFixed(3)})`);
     grad.addColorStop(1, 'rgba(224,159,62,0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
   } else if (transition === 'curtain_slash') {
-    const gap = lerp(0, w * 0.58, easeInOutCubic(p));
-    ctx.fillStyle = '#6E1420';
-    ctx.fillRect(0, 0, w / 2 - gap, h);
-    ctx.fillRect(w / 2 + gap, 0, w / 2 - gap, h);
+    const gap = lerp(0, w * 0.62, e);
+    const edgeAlpha = 1 - Math.pow(e, 2.2);
+    ctx.globalAlpha = edgeAlpha;
+    const leftW = Math.max(0, w / 2 - gap);
+    if (leftW > 0) {
+      const lGrad = ctx.createLinearGradient(0, 0, leftW + 40, 0);
+      lGrad.addColorStop(0, '#5A0E19');
+      lGrad.addColorStop(0.86, '#7A1624');
+      lGrad.addColorStop(1, 'rgba(255, 209, 102, 0.85)');
+      ctx.fillStyle = lGrad;
+      ctx.fillRect(0, 0, leftW, h);
+
+      const rGrad = ctx.createLinearGradient(w - leftW - 40, 0, w, 0);
+      rGrad.addColorStop(0, 'rgba(255, 209, 102, 0.85)');
+      rGrad.addColorStop(0.14, '#7A1624');
+      rGrad.addColorStop(1, '#5A0E19');
+      ctx.fillStyle = rGrad;
+      ctx.fillRect(w / 2 + gap, 0, leftW, h);
+    }
   }
 
   ctx.restore();
@@ -383,9 +689,10 @@ function drawEducationalPopup(
   sceneDur: number,
 ) {
   if (!scene.popupTitle && !scene.popupFact) return;
-  const inAnim = easeOutBack(clamp01((sceneLocalTime - 0.18) / 0.4));
-  const outAnim = clamp01((sceneDur - sceneLocalTime) / 0.25);
-  const alpha = clamp01(Math.min(inAnim > 0.05 ? 1 : 0, outAnim));
+  const inAnim = easeOutBack(clamp01((sceneLocalTime - 0.14) / 0.44));
+  const inFade = easeInOutCubic(clamp01((sceneLocalTime - 0.12) / 0.28));
+  const outFade = easeInOutCubic(clamp01((sceneDur - sceneLocalTime) / 0.34));
+  const alpha = Math.min(inFade, outFade);
   if (alpha <= 0.01) return;
 
   const cardW = 860;
@@ -395,8 +702,8 @@ function drawEducationalPopup(
 
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.translate(cx, cy - (1 - inAnim) * 40);
-  const sc = lerp(0.84, 1.0, inAnim);
+  ctx.translate(cx, cy - (1 - inAnim) * 32 + (1 - outFade) * 18);
+  const sc = lerp(0.88, 1.0, inAnim) * lerp(0.95, 1.0, outFade);
   ctx.scale(sc, sc);
 
   ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
@@ -445,13 +752,14 @@ function drawIntroHookBanner(
   t: number,
   hasTallBoard = false,
 ) {
-  if (t > 1.8) return;
-  const inAnim = easeOutBack(clamp01(t / 0.35));
-  const outAnim = clamp01((1.8 - t) / 0.32);
+  if (t > 1.9) return;
+  const inAnim = easeOutBack(clamp01(t / 0.42));
+  const inFade = easeInOutCubic(clamp01(t / 0.26));
+  const outFade = easeInOutCubic(clamp01((1.9 - t) / 0.42));
   ctx.save();
-  ctx.globalAlpha = Math.min(1, outAnim);
-  ctx.translate(w / 2, hasTallBoard ? 168 : 210);
-  ctx.scale(lerp(0.85, 1, inAnim), lerp(0.85, 1, inAnim));
+  ctx.globalAlpha = Math.min(inFade, outFade);
+  ctx.translate(w / 2, (hasTallBoard ? 168 : 210) - (1 - inFade) * 20 - (1 - outFade) * 16);
+  ctx.scale(lerp(0.88, 1, inAnim), lerp(0.88, 1, inAnim));
 
   const bw = 820;
   const bh = 66;
@@ -477,15 +785,28 @@ function drawEndCardStamp(
   sceneDur: number,
 ) {
   const remain = sceneDur - t;
-  if (remain > 1.8) return;
-  const enter = easeOutBack(clamp01((1.8 - remain) / 0.32));
+  if (remain > 2.4) return;
+  const enter = easeOutBack(clamp01((2.4 - remain) / 0.42));
+  const fadeIn = easeInOutCubic(clamp01((2.4 - remain) / 0.3));
   ctx.save();
-  ctx.translate(w / 2, 1445);
-  ctx.scale(enter, enter);
-  ctx.font = '700 26px "Plus Jakarta Sans", sans-serif';
+  ctx.globalAlpha = fadeIn;
+  ctx.translate(w / 2, 1456 + (1 - fadeIn) * 22);
+  ctx.scale(lerp(0.86, 1, enter), lerp(0.86, 1, enter));
+
+  const bw = 680;
+  const bh = 62;
+  ctx.fillStyle = '#9B2226';
+  ctx.strokeStyle = '#FFD166';
+  ctx.lineWidth = 4.5;
+  drawRoundedRect(ctx, -bw / 2, -bh / 2, bw, bh, 31);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '800 26px "Fraunces", serif';
   ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
   ctx.fillStyle = '#FFE8A3';
-  ctx.fillText('Next Episode Coming Soon · Bantu & Babli', 0, 0);
+  ctx.fillText('Follow Bunty Babli ki Kaksha!', 0, 2, bw - 56);
   ctx.restore();
 }
 
@@ -495,22 +816,160 @@ function drawTalkArcs(
   y: number,
   side: -1 | 1,
   talkEnergy: number,
+  animT: number,
+  isHyper: boolean,
 ) {
-  if (talkEnergy < 0.38) return;
+  const masterFade = easeInOutCubic(clamp01((talkEnergy - 0.2) / 0.26));
+  if (masterFade <= 0.01) return;
   ctx.save();
-  ctx.strokeStyle = side === -1 ? 'rgba(255, 209, 102, 0.72)' : 'rgba(255, 117, 143, 0.72)';
-  ctx.lineWidth = 6;
-  ctx.lineCap = 'round';
+  const baseColor = side === -1 ? '255, 209, 102' : '255, 117, 143';
   const dir = -side; // arc points inward toward the other puppet
-  for (let i = 1; i <= 2; i++) {
-    const r = 34 + i * 24 + talkEnergy * 18;
-    const startA = dir > 0 ? -0.55 : Math.PI - 0.55;
-    const endA = dir > 0 ? 0.55 : Math.PI + 0.55;
+  const rings = talkEnergy > 0.72 || isHyper ? 3 : 2;
+  const pulse = Math.sin(animT * (isHyper ? 22 : 16));
+  ctx.lineCap = 'round';
+  for (let i = 1; i <= rings; i++) {
+    const bounce = Math.sin(animT * 18 - i * 0.9) * 5.5;
+    const r = 32 + i * 24 + talkEnergy * 20 + bounce;
+    const span = 0.52 + talkEnergy * 0.16 + (isHyper ? 0.08 : 0);
+    const startA = dir > 0 ? -span : Math.PI - span;
+    const endA = dir > 0 ? span : Math.PI + span;
+    const alpha = Math.max(0, (0.88 - i * 0.16) * (0.78 + 0.22 * pulse) * masterFade);
+    ctx.strokeStyle = `rgba(${baseColor}, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = Math.max(3, 7.5 - i * 1.3 + (isHyper ? 1.2 : 0));
     ctx.beginPath();
     ctx.arc(x, y, r, startA, endA);
     ctx.stroke();
   }
+  // Tiny comic syllable sparks on loud vocal peaks
+  if (talkEnergy > 0.66) {
+    const sparkAlpha = Math.min(1, (talkEnergy - 0.62) * 2.2);
+    ctx.strokeStyle = `rgba(255, 245, 200, ${sparkAlpha.toFixed(2)})`;
+    ctx.lineWidth = 4;
+    for (let s = -1; s <= 1; s++) {
+      const a = (dir > 0 ? 0 : Math.PI) + s * 0.62 + Math.sin(animT * 22 + s) * 0.08;
+      const r0 = 104 + talkEnergy * 18;
+      const r1 = r0 + 18 + (isHyper ? 10 : 0);
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(a) * r0, y + Math.sin(a) * r0);
+      ctx.lineTo(x + Math.cos(a) * r1, y + Math.sin(a) * r1);
+      ctx.stroke();
+    }
+  }
   ctx.restore();
+}
+
+function drawBeatPopSparks(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  beatAge: number,
+  who: 'bantu' | 'babli',
+  isHyper: boolean,
+) {
+  const windowDur = isHyper ? 0.38 : 0.28;
+  if (beatAge < 0 || beatAge > windowDur) return;
+  const p = beatAge / windowDur;
+  const easeOut = 1 - Math.pow(1 - p, 3);
+  const alpha = Math.pow(1 - p, 1.45);
+  const count = isHyper ? 10 : 7;
+  const baseR = (isHyper ? 115 : 88) + easeOut * (isHyper ? 118 : 84);
+  const color = who === 'bantu' ? `rgba(255, 224, 102, ${alpha.toFixed(2)})` : `rgba(255, 132, 178, ${alpha.toFixed(2)})`;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2 + (who === 'bantu' ? 0.25 : -0.25) + p * 0.22;
+    const len = (isHyper ? 34 : 24) * (1 - p * 0.38);
+    ctx.strokeStyle = i % 2 === 0 ? color : `rgba(255, 250, 232, ${(alpha * 0.9).toFixed(2)})`;
+    ctx.lineWidth = (isHyper ? 7 : 5) * (1 - p * 0.45);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * (baseR - len * 0.4), Math.sin(a) * (baseR - len * 0.4));
+    ctx.lineTo(Math.cos(a) * (baseR + len), Math.sin(a) * (baseR + len));
+    ctx.stroke();
+
+    // Small 4-point comic diamond twinkle on alternating spokes
+    if (i % 2 === 0) {
+      const sx = Math.cos(a + 0.18) * (baseR + len * 0.3);
+      const sy = Math.sin(a + 0.18) * (baseR + len * 0.3);
+      const sr = (isHyper ? 12 : 8.5) * (1 - p * 0.55);
+      ctx.fillStyle = `rgba(255, 248, 214, ${(alpha * 0.95).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - sr);
+      ctx.lineTo(sx + sr * 0.35, sy - sr * 0.35);
+      ctx.lineTo(sx + sr, sy);
+      ctx.lineTo(sx + sr * 0.35, sy + sr * 0.35);
+      ctx.lineTo(sx, sy + sr);
+      ctx.lineTo(sx - sr * 0.35, sy + sr * 0.35);
+      ctx.lineTo(sx - sr, sy);
+      ctx.lineTo(sx - sr * 0.35, sy - sr * 0.35);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+interface CachedCaptionLayout {
+  fontSize: number;
+  lineH: number;
+  boxH: number;
+  boxY: number;
+  spaceWidth: number;
+  lines: Array<{
+    startX: number;
+    words: Array<{ text: string; w: number; xOffset: number; idx: number }>;
+  }>;
+}
+
+const captionLayoutCache = new Map<string, CachedCaptionLayout>();
+
+function getCaptionLayout(
+  ctx: CanvasRenderingContext2D,
+  cleanText: string,
+  w: number,
+  maxW: number,
+): CachedCaptionLayout {
+  const cached = captionLayoutCache.get(cleanText);
+  if (cached) return cached;
+
+  let fontSize = 42;
+  ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+  let wrapped = wrapTextLines(ctx, cleanText, maxW - 56);
+  if (wrapped.length > 3) {
+    fontSize = 35;
+    ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+    wrapped = wrapTextLines(ctx, cleanText, maxW - 52);
+  }
+  wrapped = wrapped.slice(0, 4);
+  const lineH = Math.round(fontSize * 1.32);
+  const boxH = wrapped.length * lineH + 70;
+  const boxY = 1405 - boxH;
+  const spaceWidth = ctx.measureText(' ').width;
+
+  let globalWordIdx = 0;
+  const lines = wrapped.map((line) => {
+    const lineWords = line.split(/\s+/);
+    const totalW = ctx.measureText(line).width;
+    const startX = w / 2 - totalW / 2;
+    let xOff = 0;
+    const measuredWords = lineWords.map((lw) => {
+      const ww = ctx.measureText(lw).width;
+      const entry = { text: lw, w: ww, xOffset: xOff, idx: globalWordIdx };
+      xOff += ww + spaceWidth;
+      globalWordIdx++;
+      return entry;
+    });
+    return { startX, words: measuredWords };
+  });
+
+  const layout: CachedCaptionLayout = { fontSize, lineH, boxH, boxY, spaceWidth, lines };
+  if (captionLayoutCache.size > 48) {
+    const firstKey = captionLayoutCache.keys().next().value;
+    if (firstKey !== undefined) captionLayoutCache.delete(firstKey);
+  }
+  captionLayoutCache.set(cleanText, layout);
+  return layout;
 }
 
 function drawKineticCaption(
@@ -531,12 +990,10 @@ function drawKineticCaption(
     .trim();
   if (!cleanText) return;
 
-  const words = cleanText.split(/\s+/);
-  const progress =
-    typeof beatProgressOverride === 'number'
-      ? clamp01(beatProgressOverride)
-      : clamp01(sceneLocalTime / Math.max(0.2, sceneDur * 0.94));
-  const activeIdx = Math.min(words.length - 1, Math.floor(progress * words.length));
+  const capIn = easeInOutCubic(clamp01(sceneLocalTime / 0.24));
+  const capOut = easeInOutCubic(clamp01((sceneDur - sceneLocalTime) / 0.24));
+  const capAlpha = Math.min(capIn, capOut);
+  if (capAlpha <= 0.01) return;
 
   const displaySpeaker = activeSpeakerOverride ?? scene.speaker;
   const speakerLabel =
@@ -549,20 +1006,19 @@ function drawKineticCaption(
   const speakerAccent = displaySpeaker === 'babli' ? '#FF5D8F' : displaySpeaker === 'bantu' ? '#FFB703' : '#38BDF8';
 
   ctx.save();
+  ctx.globalAlpha = capAlpha;
+  ctx.translate(0, (1 - capIn) * 16 - (1 - capOut) * 10);
   ctx.textAlign = 'center';
   const maxW = 900;
-  let fontSize = 42;
-  ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
-  let wrapped = wrapTextLines(ctx, cleanText, maxW - 56);
-  if (wrapped.length > 3) {
-    fontSize = 35;
-    ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
-    wrapped = wrapTextLines(ctx, cleanText, maxW - 52);
-  }
-  wrapped = wrapped.slice(0, 4);
-  const lineH = Math.round(fontSize * 1.32);
-  const boxH = wrapped.length * lineH + 70;
-  const boxY = 1405 - boxH;
+  const layout = getCaptionLayout(ctx, cleanText, w, maxW);
+  const { fontSize, lineH, boxH, boxY, lines } = layout;
+
+  const totalWords = lines.reduce((acc, l) => acc + l.words.length, 0);
+  const progress =
+    typeof beatProgressOverride === 'number'
+      ? clamp01(beatProgressOverride)
+      : clamp01(sceneLocalTime / Math.max(0.2, sceneDur * 0.94));
+  const activeIdx = Math.min(Math.max(0, totalWords - 1), Math.floor(progress * totalWords));
 
   ctx.fillStyle = 'rgba(15, 11, 14, 0.87)';
   drawRoundedRect(ctx, (w - maxW) / 2, boxY, maxW, boxH, 24);
@@ -577,30 +1033,23 @@ function drawKineticCaption(
 
   ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
   ctx.textAlign = 'left';
-  let globalWordIdx = 0;
-  wrapped.forEach((line, lineIdx) => {
-    const lineWords = line.split(/\s+/);
-    const totalW = ctx.measureText(line).width;
-    let cursorX = w / 2 - totalW / 2;
+  lines.forEach((line, lineIdx) => {
     const baselineY = boxY + 46 + fontSize + lineIdx * lineH;
-
-    lineWords.forEach((lw) => {
-      const ww = ctx.measureText(lw).width;
-      const isHighlighted = globalWordIdx === activeIdx;
-      const isSpoken = globalWordIdx <= activeIdx;
+    line.words.forEach((lw) => {
+      const cursorX = line.startX + lw.xOffset;
+      const isHighlighted = lw.idx === activeIdx;
+      const isSpoken = lw.idx <= activeIdx;
 
       if (isHighlighted) {
         ctx.fillStyle = speakerAccent;
-        drawRoundedRect(ctx, cursorX - 7, baselineY - fontSize + 2, ww + 14, fontSize + 10, 10);
+        drawRoundedRect(ctx, cursorX - 7, baselineY - fontSize + 2, lw.w + 14, fontSize + 10, 10);
         ctx.fill();
         ctx.fillStyle = '#141013';
       } else {
         ctx.fillStyle = isSpoken ? '#FFFFFF' : 'rgba(245, 241, 235, 0.68)';
       }
 
-      ctx.fillText(lw, cursorX, baselineY);
-      cursorX += ww + ctx.measureText(' ').width;
-      globalWordIdx++;
+      ctx.fillText(lw.text, cursorX, baselineY);
     });
   });
 
@@ -614,8 +1063,9 @@ function drawSpeedLines(ctx: CanvasRenderingContext2D, w: number, h: number, amo
   ctx.strokeStyle = `rgba(255, 243, 196, ${amount * 0.42})`;
   ctx.lineWidth = 6;
   for (let i = 0; i < 24; i++) {
-    const a = (i / 24) * Math.PI * 2 + Math.floor(t * 24) * 0.13;
-    const r0 = 360 + (i % 3) * 80;
+    const a = (i / 24) * Math.PI * 2 + t * 1.45;
+    const pulse = Math.sin(t * 9 + i * 1.7) * 28;
+    const r0 = 360 + (i % 3) * 80 + pulse;
     const r1 = 1280;
     ctx.beginPath();
     ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
@@ -636,41 +1086,91 @@ export function renderFrame(input: RenderFrameInput): void {
   // Use live idleTime while paused so puppets breathe, blink, glance & act alive immediately!
   const clockT = input.isPlaying ? sceneLocalTime : (input.idleTime ?? sceneLocalTime);
   const globalClockT = input.isPlaying ? globalTime : (input.idleTime ?? globalTime);
-  const animT = quantizeTime(clockT, project.cadenceFps);
-  const globalAnimT = quantizeTime(globalClockT, project.cadenceFps);
+  const animT = input.exportSmooth ? clockT : quantizeTime(clockT, project.cadenceFps);
+  const globalAnimT = input.exportSmooth ? globalClockT : quantizeTime(globalClockT, project.cadenceFps);
 
   const cam = computeCamera(scene.cameraShot, sceneLocalTime, sceneDur, scene);
 
   ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  if (!input.exportSmooth) {
+    ctx.imageSmoothingQuality = 'high';
+  }
   ctx.clearRect(0, 0, w, h);
 
-  // 1. Painted Rajasthani backdrop
-  drawBackdrop(ctx, scene.backdrop, w, h, globalAnimT, cam.panX, project.seed);
+  // 1. Painted Rajasthani backdrop (or user-designed custom background!)
+  const customBgImg = scene.customBackdrop?.enabled
+    ? getConceptImage(scene.customBackdrop.customImageUrl)
+    : null;
+  drawBackdrop(
+    ctx,
+    scene.backdrop,
+    w,
+    h,
+    globalAnimT,
+    cam.panX,
+    project.seed,
+    scene.customBackdrop,
+    customBgImg,
+  );
+
+  // Sync expression beats & lip movement cleanly AFTER any entry BG music lead-in!
+  const leadIn = input.isPlaying ? Math.max(0, input.entryLeadInSec ?? 0) : 0;
+  const inEntryMusicIntro = input.isPlaying && leadIn > 0.05 && sceneLocalTime < leadIn;
+  const speechClock = input.isPlaying ? Math.max(0, sceneLocalTime - leadIn) : clockT % sceneDur;
+  const speechDur = Math.max(0.4, sceneDur - leadIn);
 
   // Resolve live dialogue-to-expression beat BEFORE camera transform so camera reacts dynamically to hyper beats!
-  const dualFirstHalf = (input.isPlaying ? sceneLocalTime : clockT % sceneDur) < sceneDur * 0.5;
+  const dualFirstHalf = speechClock < speechDur * 0.5;
   const fallbackSpeaker: 'bantu' | 'babli' =
-    scene.speaker === 'babli' ? 'babli' : scene.speaker === 'bantu' ? 'bantu' : dualFirstHalf ? 'bantu' : 'babli';
+    scene.speaker === 'babli'
+      ? 'babli'
+      : scene.speaker === 'bantu'
+        ? 'bantu'
+        : input.activeFallbackSpeaker || (dualFirstHalf ? 'bantu' : 'babli');
   const liveBeat = resolveLiveExpressions(
     scene,
-    input.isPlaying ? sceneLocalTime : clockT % sceneDur,
-    sceneDur,
+    speechClock,
+    speechDur,
     fallbackSpeaker,
   );
   const bantuActive = liveBeat.speaker === 'bantu';
   const babliActive = liveBeat.speaker === 'babli';
 
+  const talkEnergy = inEntryMusicIntro
+    ? 0.06
+    : voiceAmplitude > 0.02
+      ? clamp01(voiceAmplitude * 2.4)
+      : input.isPlaying
+        ? syntheticTalkEnvelope(speechClock, sceneIndex + project.seed)
+        : 0.22 + (0.5 + 0.5 * Math.sin(clockT * 6.0)) * 0.55;
+
   const isHyperBeat = liveBeat.energy === 'hyper';
   const beatAge = liveBeat.activeBeat
     ? Math.max(0, ((input.isPlaying ? sceneLocalTime : clockT % sceneDur) - liveBeat.activeBeat.startRatio * sceneDur))
     : sceneLocalTime;
-  const beatPunch = isHyperBeat ? Math.max(0, 1 - beatAge / 0.28) : 0;
-  const dynShakeX = isHyperBeat ? Math.sin(animT * 42) * (5.5 * beatPunch) : 0;
-  const dynShakeY = isHyperBeat ? Math.cos(animT * 36) * (4.0 * beatPunch) : 0;
-  const dynZoom = cam.zoom * (1 + beatPunch * 0.045);
+  const beatPunch = isHyperBeat
+    ? Math.exp(-beatAge * 5.2) * easeInOutCubic(clamp01(beatAge / 0.06))
+    : liveBeat.energy === 'normal'
+      ? Math.exp(-beatAge * 6.0) * easeInOutCubic(clamp01(beatAge / 0.06)) * 0.42
+      : 0;
+  const voiceBoom = input.isPlaying ? Math.max(0, talkEnergy - 0.68) / 0.32 : 0;
+  const dynShakeX = isHyperBeat ? Math.sin(animT * 28) * (5.2 * beatPunch) : 0;
+  const dynShakeY = isHyperBeat ? Math.cos(animT * 24) * (3.8 * beatPunch) : 0;
+  const dynZoom = cam.zoom * (1 + beatPunch * 0.048 + voiceBoom * 0.02);
+  const dynRot = cam.rot + voiceBoom * (bantuActive ? -0.006 : 0.006);
 
-  // 2. Confetti celebration burst for victory/tada/entry celebrate beats
+  // 2. Final Showdown theatre beams, fireworks & confetti celebration bursts!
+  const isFinalShowdown =
+    sceneIndex === project.scenes.length - 1 ||
+    (scene.action === 'victory_dance' && scene.speaker === 'both');
+
+  if (isFinalShowdown) {
+    drawFinalShowdownEffect(ctx, w, h, 1228, globalAnimT);
+  }
+
   if (
+    isFinalShowdown ||
     scene.action === 'victory_dance' ||
     scene.sfx === 'tada' ||
     (isHyperBeat && (liveBeat.speakerExpr === 'mindblown' || liveBeat.speakerExpr === 'rofl'))
@@ -681,16 +1181,9 @@ export function renderFrame(input: RenderFrameInput): void {
   // 3. Camera space transform (steady & cinematic, never chaotic!)
   ctx.save();
   ctx.translate(w / 2 + cam.panX + dynShakeX, h / 2 + cam.panY + dynShakeY);
-  ctx.rotate(cam.rot);
+  ctx.rotate(dynRot);
   ctx.scale(dynZoom, dynZoom);
   ctx.translate(-w / 2, -h / 2);
-
-  const talkEnergy =
-    voiceAmplitude > 0.02
-      ? clamp01(voiceAmplitude * 2.4)
-      : input.isPlaying
-        ? syntheticTalkEnvelope(sceneLocalTime, sceneIndex + project.seed)
-        : 0.22 + (0.5 + 0.5 * Math.sin(clockT * 6.0)) * 0.55;
 
   const cw = 540;
   const ch = 590;
@@ -703,7 +1196,7 @@ export function renderFrame(input: RenderFrameInput): void {
   const bantuExpr = bantuActive ? liveBeat.speakerExpr : liveBeat.listenerExpr;
   const babliExpr = babliActive ? liveBeat.speakerExpr : liveBeat.listenerExpr;
 
-  const bantuPose = solveSkeletalPose(
+  const bantuPoseRaw = solveSkeletalPose(
     'bantu',
     bantuActive ? liveBeat.action : scene.action,
     bantuExpr,
@@ -712,8 +1205,9 @@ export function renderFrame(input: RenderFrameInput): void {
     bantuActive,
     bantuActive ? talkEnergy : 0,
     liveBeat.energy,
+    beatAge,
   );
-  const babliPose = solveSkeletalPose(
+  const babliPoseRaw = solveSkeletalPose(
     'babli',
     babliActive ? liveBeat.action : scene.action,
     babliExpr,
@@ -722,7 +1216,42 @@ export function renderFrame(input: RenderFrameInput): void {
     babliActive,
     babliActive ? talkEnergy : 0,
     liveBeat.energy,
+    beatAge,
   );
+
+  // Smoothly cross-blend poses across dialogue beat boundaries & 1.75s action handoffs (zero 1-frame snaps!)
+  let bantuPose = bantuPoseRaw;
+  let babliPose = babliPoseRaw;
+  if (liveBeat.transitionBlend < 0.999) {
+    const prevBantuActive = liveBeat.prevSpeaker === 'bantu';
+    const prevBabliActive = liveBeat.prevSpeaker === 'babli';
+    const prevBantuExpr = prevBantuActive ? liveBeat.prevSpeakerExpr : liveBeat.prevListenerExpr;
+    const prevBabliExpr = prevBabliActive ? liveBeat.prevSpeakerExpr : liveBeat.prevListenerExpr;
+    const prevBantuPose = solveSkeletalPose(
+      'bantu',
+      prevBantuActive ? liveBeat.prevAction : scene.action,
+      prevBantuExpr,
+      animT,
+      sceneDur,
+      prevBantuActive,
+      prevBantuActive ? talkEnergy : 0,
+      liveBeat.prevEnergy,
+      0.5,
+    );
+    const prevBabliPose = solveSkeletalPose(
+      'babli',
+      prevBabliActive ? liveBeat.prevAction : scene.action,
+      prevBabliExpr,
+      animT,
+      sceneDur,
+      prevBabliActive,
+      prevBabliActive ? talkEnergy : 0,
+      liveBeat.prevEnergy,
+      0.5,
+    );
+    bantuPose = blendSkeletalPose(prevBantuPose, bantuPoseRaw, liveBeat.transitionBlend);
+    babliPose = blendSkeletalPose(prevBabliPose, babliPoseRaw, liveBeat.transitionBlend);
+  }
 
   // Only draw the speaker on single-speaker scenes; draw both on duet scenes!
   const drawOrder: Array<'bantu' | 'babli'> =
@@ -753,31 +1282,68 @@ export function renderFrame(input: RenderFrameInput): void {
     ctx.fill();
     ctx.restore();
 
-    // Comic dust puff burst only on hyper jumps/dances/pop-ins
+    // Comic dust puff burst on dynamic entrances, jumps, dances & roast stomps
+    const isDynamicEntrance =
+      (liveBeat.action === 'slide_in' && animT < 0.92) ||
+      (liveBeat.action === 'pop_in' && animT > 0.32 && animT < 0.94) ||
+      (liveBeat.action === 'wave_greet' && animT < 0.78);
     if (
       isActive &&
-      liveBeat.energy === 'hyper' &&
-      (liveBeat.action === 'shock_jump' || liveBeat.action === 'victory_dance' || liveBeat.action === 'pop_in')
+      (isDynamicEntrance ||
+        liveBeat.action === 'shock_jump' ||
+        liveBeat.action === 'victory_dance' ||
+        (liveBeat.energy === 'hyper' && (liveBeat.action === 'roast_shake' || liveBeat.action === 'pop_in')))
     ) {
       drawImpactDust(ctx, px, floorY, animT, true);
     }
+    if (isActive && liveBeat.action === 'slide_in' && animT < 0.92) {
+      drawSlideSkidStreaks(ctx, px, floorY, who === 'bantu' ? -1 : 1, animT);
+    }
 
-    // Spotlight rim + roast shockwave halo behind active speaker
+    // Spotlight rim + roast shockwave halo + spiky comic action burst behind active speaker
     if (isActive) {
-      const spot = ctx.createRadialGradient(px, py - 330, 30, px, py - 330, isHyperBeat ? 420 : 360);
+      const spot = ctx.createRadialGradient(px, py - 330, 30, px, py - 330, isHyperBeat ? 440 : 370);
       spot.addColorStop(
         0,
         isHyperBeat && (expr === 'angry_roast' || liveBeat.action === 'roast_shake')
-          ? 'rgba(255, 84, 54, 0.62)'
+          ? 'rgba(255, 84, 54, 0.68)'
           : who === 'bantu'
-            ? 'rgba(255, 198, 92, 0.48)'
-            : 'rgba(255, 108, 160, 0.48)',
+            ? 'rgba(255, 198, 92, 0.52)'
+            : 'rgba(255, 108, 160, 0.52)',
       );
       spot.addColorStop(1, 'rgba(255, 198, 92, 0)');
       ctx.fillStyle = spot;
       ctx.beginPath();
-      ctx.arc(px, py - 330, isHyperBeat ? 420 : 360, 0, Math.PI * 2);
+      ctx.arc(px, py - 330, isHyperBeat ? 440 : 370, 0, Math.PI * 2);
       ctx.fill();
+
+      const showBurst =
+        isHyperBeat ||
+        liveBeat.action === 'roast_shake' ||
+        liveBeat.action === 'shock_jump' ||
+        liveBeat.action === 'victory_dance' ||
+        (liveBeat.action === 'slide_in' && animT < 0.95);
+      if (showBurst) {
+        ctx.save();
+        ctx.translate(px, py - 310);
+        ctx.rotate(animT * (isHyperBeat ? 1.8 : 0.9));
+        const rayCount = isHyperBeat ? 14 : 10;
+        ctx.fillStyle =
+          expr === 'angry_roast' || liveBeat.action === 'roast_shake'
+            ? 'rgba(255, 110, 64, 0.22)'
+            : 'rgba(255, 224, 102, 0.22)';
+        for (let r = 0; r < rayCount; r++) {
+          const a0 = (r / rayCount) * Math.PI * 2;
+          const len = 290 + Math.sin(animT * 10 + r * 1.7) * 44;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(a0 - 0.08) * len, Math.sin(a0 - 0.08) * len);
+          ctx.lineTo(Math.cos(a0 + 0.08) * len, Math.sin(a0 + 0.08) * len);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      }
 
       if (isHyperBeat && (expr === 'angry_roast' || expr === 'mindblown' || expr === 'shocked' || liveBeat.action === 'roast_shake')) {
         const ring = (animT * 2.2) % 1;
@@ -794,51 +1360,85 @@ export function renderFrame(input: RenderFrameInput): void {
       }
     }
 
-    // High-velocity cartoon afterimage smear echo during wild jumps, spins, slides & roasts!
+    // Single crisp cartoon afterimage smear echo during wild jumps, spins, slides & roasts
     if (pose.smearStrength > 0.08) {
       const sAmt = Math.min(1, pose.smearStrength);
       ctx.save();
-      ctx.globalAlpha = sAmt * 0.24;
-      ctx.translate(-pose.smearDirX * 1.45, -pose.smearDirY * 1.45);
-      drawSkeletalPuppet(ctx, who, pose, baseX, floorY, stageScale, animT, true);
-      ctx.restore();
-
-      ctx.save();
-      ctx.globalAlpha = sAmt * 0.36;
-      ctx.translate(-pose.smearDirX * 0.72, -pose.smearDirY * 0.72);
+      ctx.globalAlpha = sAmt * 0.3;
+      ctx.translate(-pose.smearDirX * 1.0, -pose.smearDirY * 1.0);
       drawSkeletalPuppet(ctx, who, pose, baseX, floorY, stageScale, animT, true);
       ctx.restore();
     }
 
-    // Render full hierarchical articulated Katputli skeletal character!
+    // Render full hierarchical articulated Katputli skeletal character with smooth speaker focus pop!
+    const wasActive = who === 'bantu' ? liveBeat.prevSpeaker === 'bantu' : liveBeat.prevSpeaker === 'babli';
+    const curPop = isActive ? 1 + beatPunch * 0.032 : 0.985;
+    const prevPop = wasActive ? 1.0 : 0.985;
+    const focusPop = lerp(prevPop, curPop, easeInOutCubic(liveBeat.transitionBlend));
+    const pivotX = baseX + pose.rootX;
     ctx.save();
-    if (!isActive) ctx.globalAlpha = 0.94;
-    const anchors = drawSkeletalPuppet(ctx, who, pose, baseX, floorY, stageScale, animT);
+    if (!isActive || liveBeat.transitionBlend < 0.999) {
+      ctx.globalAlpha = lerp(wasActive ? 1 : 0.94, isActive ? 1 : 0.94, easeInOutCubic(liveBeat.transitionBlend));
+    }
+    ctx.translate(pivotX, floorY);
+    ctx.scale(focusPop, focusPop);
+    ctx.translate(-pivotX, -floorY);
+    const rawAnchors = drawSkeletalPuppet(ctx, who, pose, baseX, floorY, stageScale, animT);
     ctx.restore();
+    const scalePt = (p: { x: number; y: number }) => ({
+      x: pivotX + (p.x - pivotX) * focusPop,
+      y: floorY + (p.y - floorY) * focusPop,
+    });
+    const anchors = {
+      crown: scalePt(rawAnchors.crown),
+      wristL: scalePt(rawAnchors.wristL),
+      wristR: scalePt(rawAnchors.wristR),
+      mouth: scalePt(rawAnchors.mouth),
+    };
 
-    // Katputli wooden rail strings glued directly to real moving crown & wrists!
+    // Katputli wooden rail strings glued directly to real moving crown & wrists with subtle whip lag!
     if (mix.showStrings) {
-      drawPuppetStrings(ctx, [anchors.crown, anchors.wristL, anchors.wristR], -120);
+      drawPuppetStrings(ctx, [anchors.crown, anchors.wristL, anchors.wristR], -120, pose.torsoRot + pose.hipRot);
     }
 
     // Dynamic talking vocal arcs emerging right from moving mouth!
     if (isActive && input.isPlaying) {
-      drawTalkArcs(ctx, anchors.mouth.x, anchors.mouth.y, who === 'bantu' ? -1 : 1, talkEnergy);
+      drawTalkArcs(ctx, anchors.mouth.x, anchors.mouth.y, who === 'bantu' ? -1 : 1, talkEnergy, animT, isHyperBeat);
     }
 
-    // Comic expression FX bursts anchored squarely above the moving head!
+    // Comic beat-change spark burst right when a fresh expression or punchline hits!
+    if (isActive && beatAge < 0.38) {
+      drawBeatPopSparks(ctx, anchors.crown.x, anchors.crown.y + 110, beatAge, who, isHyperBeat);
+    }
+
+    // Comic expression FX bursts anchored cleanly above the moving head, shades & turban plume!
     ctx.save();
-    ctx.translate(anchors.crown.x, anchors.crown.y + ch * 0.95);
-    ctx.rotate(pose.headRot * 0.55);
+    ctx.translate(anchors.crown.x, anchors.crown.y + ch * 0.91 - 18);
+    ctx.rotate(pose.headRot * 0.45);
     drawExpressionFx(ctx, expr, cw, ch, globalAnimT, isActive, liveBeat.energy);
     ctx.restore();
   };
 
   drawOrder.forEach(renderPuppet);
+  if (isFinalShowdown && !isSingleSpeaker) {
+    const winner: 'bantu' | 'babli' = liveBeat.speaker === 'bantu' && sceneLocalTime < sceneDur * 0.42 ? 'bantu' : 'babli';
+    drawShowdownStageClash(
+      ctx,
+      w,
+      floorY,
+      globalAnimT,
+      winner,
+      bantuBaseX + bantuPose.rootX,
+      floorY + bantuPose.rootY - 460,
+      babliBaseX + babliPose.rootX,
+      floorY + babliPose.rootY - 460,
+    );
+  }
   ctx.restore(); // exit camera space
 
-  // 4. Subtle speed lines ONLY on crisp whip pans or peak hyper moments
-  const liveSpeedLines = isHyperBeat ? Math.max(cam.speedLines, beatPunch * 0.65) : 0;
+  // 4. Crisp comic speed lines on whip pans, slide_in entries, or peak hyper punches!
+  const slideBurst = liveBeat.action === 'slide_in' && animT < 0.68 ? (1 - animT / 0.68) * 0.44 : 0;
+  const liveSpeedLines = Math.max(cam.speedLines, slideBurst, isHyperBeat ? beatPunch * 0.72 : 0);
   drawSpeedLines(ctx, w, h, liveSpeedLines, globalAnimT);
 
   // 5. Educational infographic board — BIG vertical side showcase when 1 character speaks!
@@ -863,24 +1463,23 @@ export function renderFrame(input: RenderFrameInput): void {
     drawEducationalPopup(ctx, scene, w, sceneLocalTime, sceneDur);
   }
 
-  // 6. Animated stage prop perched cleanly centered ABOVE the side board (zero text/face overlap!)
+  // 6. Smart context-aware explanatory stage prop perched cleanly centered ABOVE the side board!
   ctx.save();
   if (boardPlacement !== 'top') {
     const targetX = boardPlacement === 'right' ? 738 : 342;
     const origX = liveBeat.speaker === 'bantu' ? w * 0.78 : w * 0.22;
-    ctx.translate(targetX - origX * 0.78, 250 - 595 * 0.78);
-    ctx.scale(0.78, 0.78);
+    ctx.translate(targetX - origX * 0.84, 242 - 595 * 0.84);
+    ctx.scale(0.84, 0.84);
   } else if (hasRichBoard) {
     ctx.translate(0, 74);
   }
-  drawStageProp(ctx, scene.prop, w, animT, sceneDur, liveBeat.speaker);
+  drawStageProp(ctx, scene.prop, w, animT, sceneDur, liveBeat.speaker, scene, talkEnergy);
   ctx.restore();
   drawComicStamp(ctx, scene.comicStamp, w, sceneLocalTime, sceneDur, scene.speaker);
 
-  // 7. Kinetic safe-zone captions strictly matched to active spoken line
-  if (mix.showCaptions) {
-    const captionClock = input.isPlaying ? sceneLocalTime : clockT % sceneDur;
-    const rawProgress = clamp01(captionClock / Math.max(0.2, sceneDur));
+  // 7. Kinetic safe-zone captions strictly synced to spoken dialogue (waits during entry music walk-in!)
+  if (mix.showCaptions && !inEntryMusicIntro) {
+    const rawProgress = clamp01(speechClock / Math.max(0.2, speechDur));
     const beatProgress =
       scene.speaker === 'both' && liveBeat.activeBeat
         ? (rawProgress - liveBeat.activeBeat.startRatio) /
@@ -890,8 +1489,8 @@ export function renderFrame(input: RenderFrameInput): void {
       ctx,
       scene,
       w,
-      sceneLocalTime,
-      sceneDur,
+      speechClock,
+      speechDur,
       liveBeat.activeCaptionText,
       scene.speaker === 'both' ? liveBeat.speaker : undefined,
       beatProgress,
@@ -903,12 +1502,17 @@ export function renderFrame(input: RenderFrameInput): void {
     drawEndCardStamp(ctx, w, sceneLocalTime, sceneDur);
   }
 
-  // 9. Theatre vignette
-  const vig = ctx.createRadialGradient(w / 2, h / 2, w * 0.36, w / 2, h / 2, h * 0.68);
-  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vig.addColorStop(1, 'rgba(10, 6, 8, 0.44)');
-  ctx.fillStyle = vig;
-  ctx.fillRect(0, 0, w, h);
+  // 9. Theatre vignette (cached offscreen canvas for fast frame rendering)
+  const vigCanvas = getVignetteCanvas(w, h);
+  if (vigCanvas) {
+    ctx.drawImage(vigCanvas, 0, 0);
+  } else {
+    const vig = ctx.createRadialGradient(w / 2, h / 2, w * 0.36, w / 2, h / 2, h * 0.68);
+    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vig.addColorStop(1, 'rgba(10, 6, 8, 0.44)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
+  }
 
   // 10. Scene entrance transition wipe
   drawTransitionOverlay(ctx, scene.transition, w, h, sceneLocalTime);
